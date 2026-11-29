@@ -359,7 +359,7 @@ func (m *CatalogModule) validate() error {
 
 func (v *CatalogVersion) validate() error {
 	man := Manifest{ID: "catalog", Name: "catalog", Version: v.Version, Repo: "a/b", Delivery: v.Delivery, Entry: "entry",
-		API: v.API, MinServer: v.MinServer, MaxServer: v.MaxServer, Status: v.Status, StatusNote: v.StatusNote}
+		API: v.API, MinServer: v.MinServer, MaxServer: v.MaxServer}
 	if err := man.ValidateRelease(); err != nil {
 		return errors.New(strings.TrimPrefix(err.Error(), "manifest of catalog: "))
 	}

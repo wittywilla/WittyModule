@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
-	"github.com/wittywilla/wittymodule/sdui/core/i18n"
 	"io/fs"
 	"slices"
 	"strconv"
@@ -365,34 +364,12 @@ func restructure(list []Section, kind string, st PageStyle) []Section {
 		label := tabLabel(s)
 		row := s
 		row.Component, row.Props = "List", map[string]any{"dense": true}
-		bar.Children = append(bar.Children, Section{ID: s.ID + "-tab", Component: "Tab", When: s.When, Props: map[string]any{"label": label, "icon": tabIcon(s)}, Children: []Section{row}})
+		bar.Children = append(bar.Children, Section{ID: s.ID + "-tab", Component: "Tab", When: s.When, Props: map[string]any{"label": label, "icon": "list"}, Children: []Section{row}})
 	}
 	if len(bar.Children) == 0 {
 		return list
 	}
 	return append(keep, bar)
-}
-
-// crossIcons is the icon of each category a cross bar can have, by what its row shows: each of
-// its own, so the bar's circles can be told apart at a glance.
-var crossIcons = map[string]string{
-	"featured": "star", "libraries": "library", "continueWatching": "play", "nextUp": "history",
-	"recommended": "sparkles", "liveNow": "live", "recordings": "record", "savedView": "filter",
-	"recentlyAdded": "plus", "recentlyReleased": "calendar", "topRated": "fire", "random": "shuffle",
-	"watchLater": "clock", "liked": "heart", "genres": "grid", "genre": "grid", "collections": "collection",
-	"collection": "collection", "studio": "tv", "tag": "list", "books": "book", "browse": "filter",
-	"statistics": "chart", "serverStatus": "devices",
-}
-
-// tabIcon is a cross bar category's icon: a row of saved views is a filter, the rest by source.
-func tabIcon(s Section) string {
-	if s.Repeat != nil && s.Repeat.Over == "pinnedViews" {
-		return "filter"
-	}
-	if icon := crossIcons[s.Source.Type()]; icon != "" {
-		return icon
-	}
-	return "list"
 }
 
 // tabLabel is the name of the category a row becomes in a cross bar: its title, with what a repeated
@@ -549,7 +526,7 @@ func ValidateExperiencePolicy(p *ExperiencePolicy) []Issue {
 		if ExperienceByID(id) == nil {
 			v.err("/default/"+ff, suggest(id, ids), "%q is not a layout; the layouts are %s", id, strings.Join(ids, ", "))
 		} else if len(p.Allowed) > 0 && !slices.Contains(p.Allowed, id) {
-			v.err("/default/"+ff, i18n.T("Allow it, or choose an allowed layout."), "%q is the default on %s but isn't among the allowed layouts", id, ff)
+			v.err("/default/"+ff, "Allow it, or choose an allowed layout.", "%q is the default on %s but isn't among the allowed layouts", id, ff)
 		}
 	}
 	seen := map[string]bool{}
@@ -558,7 +535,7 @@ func ValidateExperiencePolicy(p *ExperiencePolicy) []Issue {
 		if ExperienceByID(id) == nil {
 			v.err(path, suggest(id, ids), "%q is not a layout; the layouts are %s", id, strings.Join(ids, ", "))
 		} else if seen[id] {
-			v.err(path, i18n.T("Remove the repeat."), "%q is listed twice", id)
+			v.err(path, "Remove the repeat.", "%q is listed twice", id)
 		}
 		seen[id] = true
 	}

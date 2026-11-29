@@ -231,11 +231,6 @@ func inspect(dir, server string) (problems, warnings []string) {
 	if wittymodule.Valid(m.MinServer) && wittymodule.Compare(m.MinServer, wittymodule.FirstServer) < 0 {
 		bad(manFile, "minServer", "minServer %s is older than %s, the first server a module can run on", m.MinServer, wittymodule.FirstServer)
 	}
-	// A module is made for one series of servers, starting with FirstServer's: maxServer can't
-	// stop before it (a 0.8.x module on a 0.9 server) or reach past it to every 0.x.
-	if wittymodule.Valid(m.MinServer) && !wittymodule.Supported(wittymodule.FirstServer, m.MaxServer) {
-		bad(manFile, "maxServer", "maxServer %s stops before %s, the first server a module can run on: say %s", m.MaxServer, wittymodule.FirstServer, wittymodule.FirstSeries())
-	}
 	if m.PerPlatform() && m.Entry != "" {
 		// A program written in something other than Go brings its own build.
 		_, cmake := os.Stat(filepath.Join(dir, "CMakeLists.txt"))

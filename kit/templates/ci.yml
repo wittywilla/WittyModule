@@ -85,10 +85,7 @@ jobs:
       - run: npm test --if-present
 #@end
 #@if bundle webpart
-      - name: Web part, built with the WittyModule kit of the same version as the tool
-        run: |
-          git clone --depth 1 --branch @@TOOL_REF@@ https://github.com/wittywilla/WittyModule "$RUNNER_TEMP/WittyModule"
-          WITTYMODULE="$RUNNER_TEMP/WittyModule" npm run build:bundle
+      - run: npm run build:bundle
 #@end
 #@if app
       - run: npm run build

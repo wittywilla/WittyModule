@@ -19,7 +19,7 @@ func TestPackPrebuiltLeavesOutWhatWasntBuilt(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"CMakeLists.txt":   "",
-		"module.json":      `{"id":"wittyother","name":"WittyOther","version":"1.2.3","repo":"someone/WittyOther","license":"GPL-3.0","delivery":"program","entry":"other-host","api":6,"minServer":"0.9.0-alpha","maxServer":"0.9.x","status":"stable"}`,
+		"module.json":      `{"id":"wittyother","name":"WittyOther","version":"1.2.3","repo":"someone/WittyOther","license":"GPL-3.0","delivery":"program","entry":"other-host","api":5,"minServer":"0.8.0-alpha","maxServer":"0.8.x"}`,
 		"LICENSE":          "license",
 		"NOTICE":           "notice",
 		"sdui.json":        `{"format":"wittymodule-sdui","formatVersion":1,"module":"wittyother","catalog":2,"theme":{"scope":"wittyother"}}`,

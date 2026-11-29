@@ -34,10 +34,9 @@ const manifestText = `{
   "version": "0.2.0",
   "repo": "wittywilla/WittyThing",
   "delivery": "library",
-  "api": 6,
-  "minServer": "0.9.0-alpha",
-  "maxServer": "0.9.x",
-  "status": "stable"
+  "api": 5,
+  "minServer": "0.6.0-alpha",
+  "maxServer": "0.6.x"
 }
 `
 

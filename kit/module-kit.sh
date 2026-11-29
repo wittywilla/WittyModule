@@ -46,7 +46,7 @@ render() { # <template> <output>
     depth == 0 || keep[depth] { print }
   ' <(tr -d '\r' < "$1") | sed \
     -e "s|@@ID@@|$id|g" -e "s|@@NAME@@|$name|g" -e "s|@@VERSION_FILE@@|$version_file|g" \
-    -e "s|@@TOOL@@|$tool|g" -e "s|@@TOOL_RELEASED@@|$tool_released|g" -e "s|@@TOOL_REF@@|$tool_version|g" -e "s|@@PACK_FLAGS@@|$pack_flags|g" \
+    -e "s|@@TOOL@@|$tool|g" -e "s|@@TOOL_RELEASED@@|$tool_released|g" -e "s|@@PACK_FLAGS@@|$pack_flags|g" \
     -e "s|@@README_WHAT@@|$readme_what|" -e "s|@@README_VERSION@@|$readme_version|" -e "s|@@README_AFTER@@|$readme_after|" \
     -e "s|@@README_WITHDRAW@@|$readme_withdraw|" -e "s|@@LICENSE@@|$license|g" > "$2"
 }

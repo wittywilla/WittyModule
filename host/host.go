@@ -41,6 +41,9 @@ const (
 	HeaderOnProf = "X-Witty-On-Profile" // and their profile, if not their own
 )
 
+// ErrNoHost is returned when the server is older than module API 5 and has no host API.
+var ErrNoHost = errors.New("this server has no host API (it is older than module API 5)")
+
 // ErrNotOffered is returned for a call the server doesn't offer.
 var ErrNotOffered = errors.New("this server doesn't offer that")
 
@@ -56,9 +59,7 @@ type Client struct {
 func New() (*Client, error) {
 	p := service.Host()
 	if p.Host == "" {
-		// Every server of module API 6 says where its host API is as it starts a service, so
-		// this is a service started some other way, before the server's start call.
-		return nil, errors.New("the server hasn't said where its host API is: WittyMediaServer starts this service and says so")
+		return nil, ErrNoHost
 	}
 	return NewAt(p.Host, p.HostToken, p.Offers), nil
 }

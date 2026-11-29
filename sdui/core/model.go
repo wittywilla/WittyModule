@@ -59,9 +59,6 @@ type Page struct {
 	// Regions are what the page puts into the shell's own regions while it, or its theme scope, is
 	// showing: the status bar's items and the system dock's actions (docs/SDUI.md, "Shell regions").
 	Regions *PageRegions `json:"regions,omitempty"`
-	// TV says how much of the page a television offers (docs/TV-MODE.md): full (the default), view
-	// (shown, nothing changed) or desktopOnly (a card that says to use a computer, with the address).
-	TV string `json:"tv,omitempty"`
 }
 
 // PageRegions is a page's contribution to the shell: the content of the regions that take any.
@@ -153,9 +150,9 @@ type Section struct {
 type Repeat struct {
 	// Over is "libraries", "pinnedViews", "collections", or the series or authors of
 	// the page's books library: "bookSeries", "bookAuthors"; or the parts of a person's work on
-	// their page: "personParts"; or the groups of the search page's results, best first: "searchGroups".
+	// their page: "personParts".
 	Over string `json:"over"`
-	// Kinds keeps only libraries of these kinds (Over "libraries"), or these groups (Over "searchGroups").
+	// Kinds keeps only libraries of these kinds (Over "libraries").
 	Kinds []string `json:"kinds,omitempty"`
 	// Limit is the most copies made; 0 is the device's limit.
 	Limit int `json:"limit,omitempty"`
@@ -359,9 +356,6 @@ type PageInfo struct {
 	Variant string `json:"variant,omitempty"`
 	// Params are what the page was opened with (library, item, q, ...).
 	Params map[string]string `json:"params,omitempty"`
-	// TV is the page's television level (Page.TV): a renderer on a television draws a page that says
-	// desktopOnly as the card that says to use a computer, and one that says view without its controls.
-	TV string `json:"tv,omitempty"`
 }
 
 // ThemeScope is a theme scope and its colour overrides: token → colour.
@@ -523,21 +517,15 @@ type Item struct {
 	// ResumeSec is where Play picks up, 0 to start over.
 	ResumeSec float64 `json:"resumeSec,omitempty"`
 	// Season and Episode number an episode; ShowTitle names its show.
-	Season  int `json:"season,omitempty"`
-	Episode int `json:"episode,omitempty"`
-	// EpisodeEnd is the last episode a file holds when it holds more than one (S02E13-E14).
-	EpisodeEnd int    `json:"episodeEnd,omitempty"`
-	ShowTitle  string `json:"showTitle,omitempty"`
-	ShowID     string `json:"showId,omitempty"`
+	Season    int    `json:"season,omitempty"`
+	Episode   int    `json:"episode,omitempty"`
+	ShowTitle string `json:"showTitle,omitempty"`
+	ShowID    string `json:"showId,omitempty"`
 	// Artist and Track are a song's; Count is how many things an album,
 	// artist, library, collection or season holds.
 	Artist string `json:"artist,omitempty"`
 	Track  int    `json:"track,omitempty"`
 	Count  int    `json:"count,omitempty"`
-	// Disc is a song's disc in a release of more than one (Track is its place on that disc).
-	Disc int `json:"disc,omitempty"`
-	// ArtistRoute opens an album's artist (the album page's Go to artist).
-	ArtistRoute string `json:"artistRoute,omitempty"`
 	// Channel and Programme open WittyTV's More info (GET /api/tv/{key}/programme) from a
 	// recording: its channel's key and "<key>@<start>". Empty when the profile may not watch it.
 	Channel   string `json:"channel,omitempty"`
