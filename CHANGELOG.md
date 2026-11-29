@@ -3,6 +3,12 @@
 What changed in WittyModule, newest first. What changed before it had a repository of its own is in the
 [WittyMediaServer changelog](https://github.com/wittywilla/WittyMediaServer/blob/master/CHANGELOG.md).
 
+## 0.6.1
+
+- **The SDUI kit: `ownHeading` on NativeView** (`NativeViewProps.ownHeading`): a module's own view that draws the page's heading says so, and the page's title isn't drawn twice (WittyStats showed "Statistics" twice while its page loaded). Module API 6, as 0.6.0.
+- The catalogue copies (`sdui/catalog.json`, `kit/sdui/catalog.json`) are generated from the server's catalogue again; they had fallen behind `sdui/core` (Card `season`, `episode` and `episodeEnd`, TrackList `discs`, Track `disc` and `credit`, DetailHeader `menuAfter` and others). The TypeScript kit's lists gain the `recentSearches` source, the `search.forgetRecent` command and the `hasRecentSearches` flag.
+- `sdui/core` follows the server's settings menu ("Away from home").
+
 ## 0.6.0
 
 - **Module API 6, for WittyMediaServer 0.9.** `API` and `MinAPI` are 6 and `FirstServer` is `0.9.0-alpha`: `check` refuses an API 5 manifest, a `minServer` before 0.9.0-alpha, and a `maxServer` that stops before it (it says `0.9.x`). From API 6 a manifest and a catalogue version must say their `status`, and `maxServer` is one series, never `0.x`. Modules for 0.8 servers keep their 0.8 line, built with WittyModule 0.5.6. Specification 6.0.
