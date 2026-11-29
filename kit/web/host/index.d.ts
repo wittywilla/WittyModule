@@ -97,6 +97,11 @@ export interface ModuleHost {
     usePageRegions(): unknown
   }
   input: { focusFirst(): boolean }
+  /** How much of a screen a television offers (tvLevels 1): the server's table by address (screenFor) and by part
+   * (partLevel), the card that says to use a computer (OnAComputer, OnAComputerDialog), a part's note (PartNote), and
+   * wrappers (TvPart, ViewOnly) that show content with the controls off. A module with a frame of its own uses these
+   * so its editors say the same as the app's. */
+  tv: Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 /** The app's own parts a bundle may import as `@wms/app/<path>` (kit/web/app-exports.json lists

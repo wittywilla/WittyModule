@@ -8,6 +8,8 @@ What changed in WittyModule, newest first. What changed before it had a reposito
 - **The SDUI kit: `ownHeading` on NativeView** (`NativeViewProps.ownHeading`): a module's own view that draws the page's heading says so, and the page's title isn't drawn twice (WittyStats showed "Statistics" twice while its page loaded). Module API 6, as 0.6.0.
 - The catalogue copies (`sdui/catalog.json`, `kit/sdui/catalog.json`) are generated from the server's catalogue again; they had fallen behind `sdui/core` (Card `season`, `episode` and `episodeEnd`, TrackList `discs`, Track `disc` and `credit`, DetailHeader `menuAfter` and others). The TypeScript kit's lists gain the `recentSearches` source, the `search.forgetRecent` command and the `hasRecentSearches` flag.
 - `sdui/core` follows the server's settings menu ("Away from home").
+- **Web host types:** `ModuleHost.tv`, the TV-mode helpers the server's host has offered since #469 (`screenFor`, `partLevel`, `OnAComputer` and the rest), so a module can use them typed and the server's host test agrees with the kit again.
+- **`module-kit.sh` marks `sdui/kit/write-sdui.mjs` executable**, in the folder and in git (it starts with `#!`), so a module's "Scripts are executable in git" check passes after a kit update, from Windows too.
 
 ## 0.6.0
 
