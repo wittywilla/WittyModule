@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wittywilla/wittymodule/sdui/core/i18n"
 	"net/url"
 	"slices"
 	"sort"
@@ -228,7 +227,7 @@ func Render(page Page, ctx *RenderContext) (Document, error) {
 	}
 
 	doc := Document{Version: SchemaVersion, Catalog: CatalogRevision, Layout: r.l, Root: root, Personal: info,
-		Page: PageInfo{ID: page.ID, Kind: page.Kind, Title: r.fill(page.Title, nil, nil), Icon: page.Icon, Route: r.route(), Variant: variant, Params: r.pageParams(), TV: page.TV},
+		Page: PageInfo{ID: page.ID, Kind: page.Kind, Title: r.fill(page.Title, nil, nil), Icon: page.Icon, Route: r.route(), Variant: variant, Params: r.pageParams()},
 		Meta: Meta{Source: ctx.Source, ConfigRevision: ctx.ConfigRevision, TTLSeconds: r.ttl(), RefreshSec: r.refresh}}
 	if page.Scope != "" {
 		doc.Theme = &ThemeScope{Scope: page.Scope, Tokens: copyTokens(ctx.Scopes[page.Scope])}
@@ -1107,8 +1106,7 @@ func (r *renderer) collectionPage(n *Node, in instance, offset, limit int, allow
 	if hs := propStr(p, "headingStyle", "plain"); hs != "plain" {
 		n.Props["headingStyle"] = hs
 	}
-	// The card's measures, and a grid's columns, for a style.
-	cardProps := func(style string) {
+	if !listLike(s.Component) {
 		m := r.l.Cards[style]
 		n.Props["cardStyle"], n.Props["cardSize"] = style, size
 		card := map[string]any{"width": m.Width[size], "shape": m.Shape}
@@ -1116,14 +1114,11 @@ func (r *renderer) collectionPage(n *Node, in instance, offset, limit int, allow
 			card["height"], card["aspect"] = aspectHeight(m.Width[size], m.Aspect), m.Aspect
 		}
 		n.Props["card"] = card
-		if s.Component == "Grid" {
-			n.Props["columns"] = r.l.GridColumns(style, size)
-		}
-	}
-	if !listLike(s.Component) {
-		cardProps(style)
 		if !propBool(p, "showTitles", true) {
 			n.Props["showTitles"] = false
+		}
+		if s.Component == "Grid" {
+			n.Props["columns"] = r.l.GridColumns(style, size)
 		}
 		if propBool(p, "numbered", false) {
 			n.Props["numbered"] = true
@@ -1161,21 +1156,13 @@ func (r *renderer) collectionPage(n *Node, in instance, offset, limit int, allow
 		n.Props["more"] = map[string]any{"url": r.moreURL(n.ID, offset)}
 		return true
 	}
-	// A playlist of songs (a collection that holds only songs) in square covers, as an album's, not
-	// cropped into upright posters, unless the page chose a style.
-	if style == "poster" && propStr(p, "cardStyle", "auto") == "auto" && !listLike(s.Component) && len(res.Items) > 0 && allKind(res.Items, "track") {
-		if _, ok := r.l.Cards["album"]; ok {
-			style = "album"
-			cardProps(style)
-		}
-	}
 	if len(res.Items) == 0 && offset == 0 {
 		dropCount(n)
 		if propStr(p, "empty", "hide") != "message" {
 			return false
 		}
 		n.State = "empty"
-		n.Props["emptyText"] = r.fill(propStr(p, "emptyText", i18n.T("Nothing here yet")), in.each, s.Source)
+		n.Props["emptyText"] = r.fill(propStr(p, "emptyText", "Nothing here yet"), in.each, s.Source)
 		if h := r.fill(propStr(p, "emptyHint", ""), in.each, s.Source); h != "" {
 			n.Props["emptyHint"] = h
 		}
@@ -1411,7 +1398,7 @@ func (r *renderer) hero(n *Node, in instance) bool {
 // takes it off: a toggle, marked pressed, so a renderer can draw it as one.
 func watchLaterButton(it *Item) map[string]any {
 	if it.InWatchLater {
-		b := button("watchLater", i18n.T("In Watch later"), "check", false, &Action{Type: ActCommand, Op: "watchLater.remove", Item: it.ID})
+		b := button("watchLater", "In Watch later", "check", false, &Action{Type: ActCommand, Op: "watchLater.remove", Item: it.ID})
 		b["pressed"] = true
 		return b
 	}
@@ -1494,36 +1481,10 @@ func (r *renderer) tracks(n *Node, in instance) bool {
 	}
 	r.eager++
 	copyProps(n.Props, p, "showNumbers", "showArtist", "showDuration")
-	// A release on more than one disc: each song says its disc, and the list how many there are, so an
-	// app heads each disc's songs ("Disc 2") and numbers them from 1 again.
-	discs := map[int]bool{}
-	artists := map[string]int{}
-	for i := range res.Items {
-		discs[max(res.Items[i].Disc, 1)] = true
-		artists[res.Items[i].Artist]++
-	}
-	// The album's own artist is the one most of its songs have; a song by someone else, or with a
-	// guest ("Lady Gaga Feat. Beyoncé"), says so under its title.
-	main, most := "", 0
-	for a, k := range artists {
-		if k > most || (k == most && a < main) {
-			main, most = a, k
-		}
-	}
 	var total float64
 	for i := range res.Items {
-		t := r.track(n.ID, &res.Items[i], i)
-		if len(discs) > 1 {
-			t.Props["disc"] = max(res.Items[i].Disc, 1)
-		}
-		if a := res.Items[i].Artist; a != "" && a != main && len(artists) > 1 {
-			t.Props["credit"] = Truncate(a, r.l.TextLimits.Subtitle)
-		}
-		n.Children = append(n.Children, t)
+		n.Children = append(n.Children, r.track(n.ID, &res.Items[i], i))
 		total += res.Items[i].RuntimeSec
-	}
-	if len(discs) > 1 {
-		n.Props["discs"] = len(discs)
 	}
 	n.Props["count"] = len(res.Items)
 	if total > 0 {
@@ -1648,10 +1609,6 @@ func (r *renderer) header(n *Node, in instance) bool {
 	}
 	if acts := headerActions(it, propList(p, "actions", defaultList("DetailHeader", "actions"))); len(acts) > 0 {
 		n.Props["actions"] = acts
-		// The first few buttons stand on their own; the rest go in a More menu (a TV, a phone).
-		if k := propInt(p, "menuAfter", 0); k > 0 && k < len(acts) {
-			n.Props["menuAfter"] = k
-		}
 	}
 	return true
 }
@@ -1683,9 +1640,7 @@ func headerActions(it *Item, want []string) []any {
 		out = append(out, button(id, label, icon, false, &Action{Type: ActNative, To: screen, Params: map[string]any{"item": it.ID}}))
 	}
 	for _, a := range want {
-		// Shuffle and Add to queue are kinds of playing; Go to artist needs only an artist.
-		byPlay := a == "restart" || a == "shuffle" || a == "queue"
-		if !contains(it.Can, a) && !(byPlay && contains(it.Can, "play")) && a != "artist" {
+		if !contains(it.Can, a) && !(a == "restart" && contains(it.Can, "play")) {
 			continue
 		}
 		switch a {
@@ -1697,23 +1652,11 @@ func headerActions(it *Item, want []string) []any {
 			out = append(out, button("play", label, icon, false, &Action{Type: ActPlay, Item: play, Params: map[string]any{"resume": true}}))
 		case "restart":
 			if it.ResumeSec > 0 && play != "" {
-				label := i18n.T("Play from the start")
+				label := "Play from the start"
 				if it.Kind == "book" {
-					label = i18n.T("Read from the start")
+					label = "Read from the start"
 				}
 				out = append(out, button("restart", label, "play", false, &Action{Type: ActPlay, Item: play, Params: map[string]any{"resume": false}}))
-			}
-		case "shuffle":
-			if play != "" {
-				out = append(out, button("shuffle", "Shuffle", "shuffle", false, &Action{Type: ActPlay, Item: play, Params: map[string]any{"resume": false, "shuffle": true}}))
-			}
-		case "queue":
-			if play != "" {
-				out = append(out, button("queue", i18n.T("Add to queue"), "plus", false, &Action{Type: ActCommand, Op: "queue.add", Item: play}))
-			}
-		case "artist":
-			if it.ArtistRoute != "" {
-				out = append(out, button("artist", i18n.T("Go to artist"), "artist", false, &Action{Type: ActNavigate, To: it.ArtistRoute}))
 			}
 		case "watchLater":
 			out = append(out, watchLaterButton(it))
@@ -1801,15 +1744,19 @@ func countText(it *Item) string {
 	if it.Count <= 0 {
 		return ""
 	}
+	noun := "titles"
 	switch it.Kind {
 	case "show", "season", "podcast":
-		return i18n.N("{count} episode", "{count} episodes", it.Count)
+		noun = "episodes"
 	case "album", "audiobook":
-		return i18n.N("{count} track", "{count} tracks", it.Count)
+		noun = "tracks"
 	case "artist":
-		return i18n.N("{count} album", "{count} albums", it.Count)
+		noun = "albums"
 	}
-	return i18n.N("{count} title", "{count} titles", it.Count)
+	if it.Count == 1 {
+		noun = strings.TrimSuffix(noun, "s")
+	}
+	return strconv.Itoa(it.Count) + " " + noun
 }
 
 // tabs fills a Tabs: every tab's label, and the chosen tab's content.
@@ -2059,7 +2006,7 @@ func (r *renderer) fillDock(d *Node, bar *Node) bool {
 				add("view", "View", "grid")
 			case "jump":
 				if s := obj(bar.Props, "sort"); s != nil && propStr(s, "value", "") == "title" {
-					add("jump", i18n.T("Jump to a letter"), "list")
+					add("jump", "Jump to a letter", "list")
 				}
 			}
 		}
@@ -2391,7 +2338,7 @@ func (r *renderer) credits(n *Node, in instance, all bool) bool {
 		return false
 	}
 	r.eager++
-	if t := r.fill(propStr(p, "title", i18n.T("Cast and crew")), in.each, s.Source); t != "" {
+	if t := r.fill(propStr(p, "title", "Cast and crew"), in.each, s.Source); t != "" {
 		n.Props["title"] = Truncate(t, r.l.TextLimits.Title)
 	}
 	m := r.l.Cards["person"]
@@ -2447,7 +2394,7 @@ func (r *renderer) widget(n *Node, in instance) bool {
 	for _, k := range []string{"w", "h"} {
 		n.Props[k] = max(1, propInt(p, k, 1))
 	}
-	titles := map[string]string{"continue": "Continue watching", "liveNow": i18n.T("On TV now"), "recordings": "Recordings", "stats": "Most watched", "serverStatus": "Server", "clock": "Clock"}
+	titles := map[string]string{"continue": "Continue watching", "liveNow": "On TV now", "recordings": "Recordings", "stats": "Most watched", "serverStatus": "Server", "clock": "Clock"}
 	n.Props["title"] = firstNonEmpty(r.fill(propStr(p, "title", ""), in.each, nil), titles[kind])
 	if kind == "clock" {
 		return true
@@ -2537,14 +2484,4 @@ func (r *renderer) emptyAction(p map[string]any, in instance) map[string]any {
 		a.As = PresentLayer
 	}
 	return map[string]any{"label": label, "action": a}
-}
-
-// allKind says every item is of one kind.
-func allKind(items []Item, kind string) bool {
-	for i := range items {
-		if items[i].Kind != kind {
-			return false
-		}
-	}
-	return true
 }

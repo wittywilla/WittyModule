@@ -15,15 +15,10 @@ src="$server/pkg/sdui"
 dst="$here/sdui/core"
 mkdir -p "$dst"
 find "$dst" -maxdepth 1 -name '*.go' -delete
-# The library marks the words people read with the server's i18n package (standard library
-# only): it comes along as core/i18n, and the copies import it from there.
 for f in "$src"/*.go; do
   case "$f" in *_test.go) continue;; esac
-  sed 's#"github.com/wittywilla/wittymediaserver/internal/i18n"#"github.com/wittywilla/wittymodule/sdui/core/i18n"#' "$f" > "$dst/$(basename "$f")"
+  cp "$f" "$dst/"
 done
-rm -rf "$dst/i18n"
-mkdir -p "$dst/i18n"
-cp "$server/internal/i18n/i18n.go" "$dst/i18n/"
 # the data tables and experiences the library embeds
 for d in data experiences; do
   rm -rf "$dst/$d"

@@ -82,10 +82,7 @@ jobs:
 #@if webpart
       - name: Install
         run: if [ -f package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund; else npm install --ignore-scripts --no-audit --no-fund; fi
-      - name: Web part, built with the WittyModule kit of the same version as the tool
-        run: |
-          git clone --depth 1 --branch @@TOOL_REF@@ https://github.com/wittywilla/WittyModule "$RUNNER_TEMP/WittyModule"
-          WITTYMODULE="$RUNNER_TEMP/WittyModule" npm run build:bundle
+      - run: npm run build:bundle
 #@end
 #@if programs
       - name: Build every platform and write the checksum list
@@ -94,10 +91,7 @@ jobs:
 #@if bundle
       - name: Install
         run: if [ -f package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund; else npm install --ignore-scripts --no-audit --no-fund; fi
-      - name: Web part, built with the WittyModule kit of the same version as the tool
-        run: |
-          git clone --depth 1 --branch @@TOOL_REF@@ https://github.com/wittywilla/WittyModule "$RUNNER_TEMP/WittyModule"
-          WITTYMODULE="$RUNNER_TEMP/WittyModule" npm run build:bundle
+      - run: npm run build:bundle
       - name: Pack the bundle and write the checksum list
         run: go run @@TOOL@@ pack -web dist -out release .
 #@end

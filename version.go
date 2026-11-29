@@ -142,17 +142,6 @@ func parseMax(s string) (series []int, exact string, ok bool) {
 	return series, "", true
 }
 
-// Supported says whether a server of version v is not past max, a version or a series such
-// as 0.9.x: what a manifest's maxServer means.
-func Supported(v, max string) bool { return atMost(v, max) }
-
-// FirstSeries is the series of FirstServer, such as 0.9.x: the maxServer a module made for it
-// says.
-func FirstSeries() string {
-	p := strings.SplitN(strings.TrimPrefix(FirstServer, "v"), ".", 3)
-	return p[0] + "." + p[1] + ".x"
-}
-
 // atMost: v is not past the maximum.
 func atMost(v, max string) bool {
 	series, exact, ok := parseMax(max)

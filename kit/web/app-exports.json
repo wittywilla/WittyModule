@@ -48,12 +48,9 @@
       "posterUrl",
       "profileName",
       "recentMissingModule",
-      "recentOutdatedModule",
-      "sameServer",
       "seasonPosterUrl",
       "serverBase",
       "setServerBase",
-      "setStreamQuality",
       "setToken",
       "showBackdropUrl",
       "showPosterUrl",
@@ -178,7 +175,6 @@
       "IconAudio",
       "IconBack",
       "IconBack15",
-      "IconBell",
       "IconBolt",
       "IconBook",
       "IconBrush",
@@ -302,11 +298,7 @@
     ],
     "pages/setup/parts": [
       "ChoiceCards",
-      "Customize",
-      "Fill",
       "LaterNote",
-      "Option",
-      "PanelStep",
       "StepActions",
       "StepHead",
       "TickRow",
@@ -314,22 +306,25 @@
     ],
     "pages/setup/plan": [
       "ADVANCED",
-      "DRAWN",
+      "ALL_DRAWN",
       "GAMES_LINE",
       "PLAIN_WORDS",
       "RECOMMENDED",
       "STEPS",
       "canMake",
+      "canSkip",
       "currentStep",
       "describeOutcome",
       "drawnId",
       "drawnNumber",
+      "drawnSteps",
       "neighbours",
       "offerable",
       "onAnotherMachine",
       "pathOf",
       "planSteps",
       "stepFromPath",
+      "stepNumber",
       "updateChoiceFrom",
       "updateSettings"
     ],
@@ -337,7 +332,6 @@
       "Controls",
       "SPEEDS",
       "setSpeed",
-      "useCompactBar",
       "useVideoState"
     ],
     "player/InlinePlayer": [
@@ -388,16 +382,8 @@
       "videoForm"
     ],
     "player/speed": [
-      "REALIGN_AFTER_MS",
-      "REALIGN_MIN_CHANGE",
-      "REALIGN_TRIES",
       "SPEEDS",
-      "isRealigning",
-      "keepInStep",
-      "realignNeeded",
-      "setSpeed",
-      "setSpeedCap",
-      "speedCap"
+      "setSpeed"
     ],
     "player/viewPrefs": [
       "DEFAULT_VIEW",
@@ -490,14 +476,10 @@
       "foldGames",
       "frameFor",
       "groupOf",
-      "inMore",
-      "inSectionRow",
       "isActive",
       "isLibrary",
       "isPlayEntry",
-      "moved",
-      "splitMore",
-      "splitSideMenu"
+      "moved"
     ],
     "shell/useNav": [
       "navIcon",
@@ -561,7 +543,6 @@
       "customThemeCss",
       "deviceTheme",
       "loadThemeOverrides",
-      "ownPageTitle",
       "sceneLayers",
       "servedBrandParts",
       "servedBrandWarnings",
@@ -585,14 +566,9 @@
       "typing"
     ],
     "tvmode/mode": [
-      "backToTvMode",
-      "cameFromTvMode",
-      "forgetTvReturn",
       "getTvMode",
       "installTvMode",
-      "leaveTvMode",
       "setTvMode",
-      "tvClient",
       "useTvMode"
     ],
     "ui/Button": [
