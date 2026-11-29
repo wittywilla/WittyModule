@@ -1,7 +1,7 @@
 # The WittyMediaServer module specification
 
-**Specification 5.0, module API 5.** Written for WittyModule's `wittymodule` package and tool and for
-WittyMediaServer 0.8.0-alpha. A server takes module API 5 only; what API 5 adds (`integration.json`,
+**Specification 6.0, module API 6.** Written for WittyModule's `wittymodule` package and tool and for
+WittyMediaServer 0.9.0-alpha. A server takes module API 6 only, made for its own series; what API 5 added (`integration.json`,
 routes, the host API, the web part's `register`, scan hooks, lifecycle) is WittyMediaServer's
 docs/MODULES-API5.md.
 
@@ -76,10 +76,11 @@ The module API, in short:
 | 2 | Web bundles, programs, a helper's attached part, streams | No longer |
 | 3 | Notifications, services, permissions, pages, a helper's part in the browser; nothing of a module compiled into the server | No longer |
 | 4 | `sdui.json` in every installed module; `status` and `statusNote` | No longer |
-| 5 | `integration.json` in every installed module: its routes, web part, data, lifecycle and scan hooks; the host API | 0.8.0-alpha and later |
+| 5 | `integration.json` in every installed module: its routes, web part, data, lifecycle and scan hooks; the host API | 0.8.x |
+| 6 | API 5 made for WittyMediaServer 0.9: the host API is always there, `status` is required, a web bundle reads `--bar-space` and `--sub-bar` (never `--topbar-h`), and `maxServer` is one series such as `0.9.x` | 0.9.0-alpha and later |
 
-API 5 broke the contract, so it is also the oldest API a server takes: there is no backwards
-compatibility ([section 24](#24-older-module-apis)).
+A server takes one API, and only a module made for its own series: there is no backwards
+compatibility, and no "made for an older server" ([section 24](#24-older-module-apis)).
 
 ## 2. Identity and naming
 
@@ -134,9 +135,9 @@ is how an older server reads a newer manifest. `wittymodule.ParseManifest` reads
   "license": "AGPL-3.0-or-later",
   "delivery": "helper",
   "entry": "wittyphotos-module",
-  "api": 5,
-  "minServer": "0.8.0-alpha",
-  "maxServer": "0.8.x",
+  "api": 6,
+  "minServer": "0.9.0-alpha",
+  "maxServer": "0.9.x",
   "group": "photos",
   "summary": "Photo libraries: what a photo says about itself.",
   "libraries": ["photos"],
@@ -159,9 +160,9 @@ is how an older server reads a newer manifest. `wittymodule.ParseManifest` reads
 | `style` | string | no | A web bundle's stylesheet, a file in the bundle; same pattern. |
 | `programs` | list of strings | no | More programs that come with a helper or program, each built from `cmd/<name>`, same pattern, at most 64. Not for other deliveries. |
 | `webEntry`, `webStyle` | string | no | The script and stylesheet of a helper's or program's part in the browser, in `web/` inside each archive. Same pattern. Not for other deliveries. |
-| `api` | int | yes | The module API it was built for: at least 1 to parse; 5 to be released or run. |
-| `minServer` | string | yes | The oldest server it fits, a version. At least `0.6.0-alpha` (`wittymodule.FirstServer`); for API 5, `0.8.0-alpha` in practice, the first server that takes it. |
-| `maxServer` | string | yes | The newest server it fits: an exact version, or a series such as `0.8.x` or `0.x`. A lone `x` is refused. Must not be below `minServer`. See [section 6](#6-compatibility). |
+| `api` | int | yes | The module API it was built for: at least 1 to parse; 6 to be released or run. |
+| `minServer` | string | yes | The oldest server it fits, a version. At least `0.9.0-alpha` (`wittymodule.FirstServer`). |
+| `maxServer` | string | yes | The newest server it fits: an exact version, or a series such as `0.9.x`. From API 6, never a whole `0.x`, and never a series before `FirstServer`'s (`wittymodule check` says `0.9.x`). A lone `x` is refused. Must not be below `minServer`. See [section 6](#6-compatibility). |
 | `capabilities` | object of string lists | no | Facts a server needs without starting the program, such as `rawExtensions` and `logTopics` ([section 15](#15-logging-and-capabilities)). Keys, values and lengths together at most 4,096 bytes. |
 | `permissions` | list of strings | no | `network`, `programs`, `devices`, `data` ([section 7](#7-permissions-and-limits)); at most 64 entries. Any other word is refused by `wittymodule`; a server that doesn't know a permission won't run the version. |
 | `dataFormat`, `dataFrom` | int | no | The newest data format it writes and the oldest it reads ([section 14](#14-data-formats)). Both 0 or more, and `dataFrom` ≤ `dataFormat`. |
@@ -230,16 +231,14 @@ A version fits a server when all of these hold (`Manifest.Supports`, with the se
 3. **The server ≤ `maxServer`.** An exact version means exactly that, pre-releases of it included
    (`0.8.0-rc1` ≤ `0.8.0`, `0.8.1` is past it). A series `A.B.x` covers every release and
    pre-release whose first two numbers are `A.B`; `A.x` covers every one whose first is `A`.
-4. **`MinAPI` ≤ `api` ≤ `API`**, the server's own numbers: 5 to 5 on 0.8.0-alpha. An older `api`
-   is refused with words saying to install a version built for module API 5; a newer one with
-   words saying it needs a newer server.
+4. **`MinAPI` ≤ `api` ≤ `API`**, the server's own numbers: 6 to 6 on 0.9.0-alpha. An older `api`
+   is refused with words saying the module needs an update; a newer one with words saying it needs
+   a newer server.
 
-**How a server reads `0.N.x`.** `wittymodule` reads a range exactly as above. A server reads any
-pre-1.0 series `0.N.x` as `0.x` (`internal/modules/widen.go`), because before 1.0 the module API
-number decides whether a version fits: a module released for API 5 with `maxServer: 0.8.x` can run
-on a later 0.N server that still takes API 5, as a version made for an older server. An exact
-`maxServer` is kept as written, and a 1.x server is another line. So set `maxServer` to the series
-you tested with; on a pre-1.0 server it is advice, and the API is the rule.
+**A server reads the range exactly as written.** A module made for 0.8.x doesn't run on 0.9: the
+server turns it off (its data stays) and offers the version made for 0.9, if there is one. Nothing
+widens a range, and there is no "made for an older server". Set `maxServer` to the series you
+built for, `0.9.x`.
 
 **Pre-release modules** are offered only to a server that is itself a pre-release, or that already
 runs that module's pre-release. An administrator may still choose one from the list of versions,
@@ -250,7 +249,8 @@ was refused), nothing breaks: at start it uses the chosen version, else the prev
 version, else goes without the module, whose pages say so and offer a version that fits. A version
 out of range stays on disk in case the server is rolled back. An administrator may run a version
 whose range doesn't cover the server, within the API range, with an [override](#22-overrides) of kind
-`out-of-range`.
+`out-of-range`, but never for a version made for an older series than the server's: that one
+needs an update.
 
 ## 7. Permissions and limits
 
@@ -840,7 +840,8 @@ warning: module.json: status: this version says it is incomplete: No settings pa
 ```
 
 It checks the manifest on its own (`Manifest.Problems`), that the folder is named for the module, that
-`api` is one this WittyModule knows and `minServer` isn't older than `0.6.0-alpha`, that a helper's
+`api` is one this WittyModule knows, `minServer` isn't older than `0.9.0-alpha` and `maxServer`
+reaches it (and from API 6 `status` is there), that a helper's
 `cmd/<entry>` exists (or `CMakeLists.txt` for a program built otherwise), that `package.json`'s
 version matches, `sdui.json` exactly as a server checks it (required; data sources only on a helper), and with `-server` that the version fits that server under the strict reading of
 [section 6](#6-compatibility). The SDUI checker's warnings are printed and don't fail it, and nor does
@@ -852,12 +853,24 @@ For a catalogue: `wittymodule catalog-check [-pub key] catalog.json`, and in Wit
 
 ## 24. Older module APIs
 
-A server takes module API 5 only. A version built for API 1 to 4 is refused at install, even with an
-override, and isn't used, with words saying to install a version built for module API 5;
-`wittymodule check` refuses its manifest too. A module moves to API 5 by carrying `integration.json`
-beside `module.json` and `sdui.json` (WittyMediaServer docs/MODULES-API5.md).
+A server takes module API 6 only. A version built for API 1 to 5 is refused at install, even with an
+override, and an installed one is turned off (its data stays) with words saying it needs an update;
+`wittymodule check` refuses its manifest too. A module moves from API 5 to 6 by building with
+WittyModule 0.6.0 and saying `"api": 6`, `"minServer": "0.9.0-alpha"`, `"maxServer": "0.9.x"` and a
+`status`; its `integration.json` and `sdui.json` stay as they are (WittyMediaServer
+docs/MODULES-API5.md). A service drops any branch for a server with no host API (`host.ErrNoHost` is
+gone), and a web bundle uses `--bar-space` in place of `--topbar-h`.
 
 ## 25. Change log
+
+**6.0** (module API 6, WittyMediaServer 0.9.0-alpha)
+
+- A server takes module API 6 only, made for its own series (`minServer` at least `0.9.0-alpha`,
+  `maxServer` `0.9.x`); a version made for an older server is turned off until it is updated, and
+  nothing widens a range ([section 6](#6-compatibility)).
+- `status` is required on every API 6 version.
+- The host API is always there: `host.ErrNoHost` is gone.
+- The web kit's tokens have `--bar-space` and `--sub-bar` in place of `--topbar-h`.
 
 **5.0** (module API 5, WittyMediaServer 0.8.0-alpha)
 
