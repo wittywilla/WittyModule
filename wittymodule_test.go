@@ -14,7 +14,7 @@ import (
 
 func manifest(min, max string) *Manifest {
 	return &Manifest{ID: "wittyphotos", Name: "WittyPhotos", Version: "0.2.0", Repo: "wittywilla/WittyPhotos", Delivery: DeliveryHelper,
-		Entry: "wittyphotos-module", API: API, MinServer: min, MaxServer: max}
+		Entry: "wittyphotos-module", API: API, MinServer: min, MaxServer: max, Status: StatusStable}
 }
 
 // The table in docs/MODULES.md, "Version ranges, including the edges".
@@ -103,7 +103,7 @@ func TestStatus(t *testing.T) {
 		name, status, note string
 		ok, unfinished     bool
 	}{
-		{"left out is stable", "", "", true, false},
+		{"left out, which module API 6 refuses", "", "", false, false},
 		{"stable", StatusStable, "", true, false},
 		{"beta with no note", StatusBeta, "", true, false},
 		{"beta with a note", StatusBeta, "Settings may move.", true, false},
@@ -119,7 +119,7 @@ func TestStatus(t *testing.T) {
 		{"unknown status", "alpha", "", false, false},
 		{"wrong case", "Stable", "", false, false},
 	} {
-		m := manifest("0.8.0-alpha", "0.8.x")
+		m := manifest("0.9.0-alpha", "0.9.x")
 		m.Status, m.StatusNote = c.status, c.note
 		ps := m.Problems()
 		if (len(ps) == 0) != c.ok {
@@ -134,10 +134,18 @@ func TestStatus(t *testing.T) {
 			t.Errorf("%s: unfinished %v", c.name, m.Unfinished())
 		}
 	}
-	if m := manifest("0.8.0-alpha", "0.8.x"); m.StatusOrStable() != StatusStable {
-		t.Errorf("no status reads as %q", m.StatusOrStable())
+	// An API 5 version that says none reads as stable.
+	m5 := manifest("0.8.0-alpha", "0.8.x")
+	m5.API, m5.Status = 5, ""
+	if len(m5.Problems()) != 0 || m5.StatusOrStable() != StatusStable {
+		t.Errorf("an API 5 version with no status: %v, reads %q", m5.Problems(), m5.StatusOrStable())
 	}
-	// An older server ignores the fields: a manifest with them still parses with the same shape.
+	// From API 6, maxServer is one series: 0.x would be every 0.N server.
+	m6 := manifest("0.9.0-alpha", "0.x")
+	if ps := m6.Problems(); len(ps) != 1 || ps[0].Field != "maxServer" {
+		t.Errorf("maxServer 0.x on API 6: %v", ps)
+	}
+	// A manifest with the fields parses with the same shape.
 	raw := `{"id":"wittyx","name":"X","version":"0.1.0","repo":"a/b","delivery":"web","entry":"x.js","api":5,"minServer":"0.8.0-alpha","maxServer":"0.8.x","status":"incomplete","statusNote":"No settings yet."}`
 	m, err := ParseManifest([]byte(raw))
 	if err != nil || m.Status != StatusIncomplete || m.StatusNote != "No settings yet." {

@@ -2,7 +2,7 @@
 
 What a [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) module needs to be a project of its own: the manifest, the rules for version ranges, the protocol a helper process speaks, what a module adds to a server and to every app, and the tool that builds and signs a release. It's for people who make modules. WittyMediaServer's site is https://wittymediaserver.com.
 
-**The specification** of a module, everything one is held to at module API 5, is [docs/SPEC.md](docs/SPEC.md): its manifest, delivery kinds, permissions, the helper protocol, its SDUI, releases and signing, catalogues and stores, withdrawals, forks, its status, and the overrides a server allows.
+**The specification** of a module, everything one is held to at module API 6, is [docs/SPEC.md](docs/SPEC.md): its manifest, delivery kinds, permissions, the helper protocol, its SDUI, releases and signing, catalogues and stores, withdrawals, forks, its status, and the overrides a server allows.
 
 <!-- pictures -->
 
@@ -18,9 +18,9 @@ What a [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) module
 
 ## How it fits
 
-WittyMediaServer 0.8.0-alpha takes module API 5 only, with no backwards compatibility: a module built for an older API is refused and needs a new release. This version of WittyModule is module API 5 (`api: 5` in [module.json](module.json)). Every module in the store is built with it, and the server uses the same code to read and check what a module says about itself.
+WittyMediaServer 0.9.0-alpha takes module API 6 only, made for 0.9, with no backwards compatibility: a module built for an older server is turned off (nothing it saved is lost) until it's updated. This version of WittyModule is module API 6 (`api: 6` in [module.json](module.json)). Every module in the store is built with it, and the server uses the same code to read and check what a module says about itself.
 
-It's a library, not a module you install: a server gets it inside the modules built with it, so there's nothing to add from the store. Its own manifest gives WittyMediaServer 0.6.0-alpha through 0.8.x as its range, and a module built with it runs on a server that takes module API 5, which is 0.8.0-alpha and later in the 0.8 series. People add the modules themselves in **Settings → Modules → Browse the store → Add**.
+It's a library, not a module you install: a server gets it inside the modules built with it, so there's nothing to add from the store. Its own manifest gives WittyMediaServer 0.9.0-alpha through 0.9.x as its range, and a module built with it runs on a 0.9 server. People add the modules themselves in **Settings → Modules → Browse the store → Add**.
 
 ## What it does
 

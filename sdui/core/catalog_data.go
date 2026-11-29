@@ -49,14 +49,19 @@ var (
 	// CanFeatures are what a "can" condition may ask about.
 	CanFeatures = []string{"games", "recordings", "downloads", "sharing", "comments", "syncplay", "remoteControl", "remote", "editProfile", "editLayout", "liveTv"}
 	// Flags are what a "flag" condition may ask about.
-	Flags = []string{"setupIncomplete", "scanning", "librariesEmpty", "hasQuery", "screenTimeUp"}
+	Flags = []string{"setupIncomplete", "scanning", "librariesEmpty", "hasQuery", "screenTimeUp", "hasRecentSearches"}
 	// NativeScreens are the screens every app draws itself and SDUI only
 	// links to. Settings is one of them on purpose: it is never an SDUI page.
 	NativeScreens = []string{"settings", "guide", "profiles", "downloads", "remote", "nowPlaying", "pair", "collections", "player", "livePlayer", "reader", "game", "download", "share", "playOn", "watchParty"}
 	// NativeViews are parts of a page an app may draw itself (NativeView).
 	NativeViews = []string{"guide", "photoTimeline", "photoMap", "coverFlow"}
 	// RepeatKinds are what a section can be repeated over.
-	RepeatKinds = []string{"libraries", "pinnedViews", "collections", "bookSeries", "bookAuthors", "personParts"}
+	RepeatKinds = []string{"libraries", "pinnedViews", "collections", "bookSeries", "bookAuthors", "personParts", "searchGroups"}
+	// SearchGroups are the kinds of thing the one search finds, each a group of its
+	// results: what a search page's sections repeat over (searchGroups) and a search
+	// source's group. The server's index has the same list (internal/search).
+	SearchGroups = []string{"films", "shows", "episodes", "artists", "albums", "songs", "audiobooks", "podcasts",
+		"books", "comics", "games", "karaoke", "videos", "photos", "radio", "channels", "people"}
 	// CreditGroups are the parts of a title's credits, in the order a page lists them: the
 	// cast, the guest stars, then each crew department. The keys are the API's
 	// (GET /items/{id}/credits).
@@ -293,7 +298,7 @@ func buildComponents() []ComponentSpec {
 				pOf(PropObject, "image", "Picture", "{url, width, height, aspect, kind}: the address with the width to ask for."),
 				pOf(PropNumber, "progress", "Progress", "0 to 1."), pOf(PropBool, "watched", "Watched", ""), pOf(PropInt, "unwatched", "Unwatched count", ""),
 				pOf(PropList, "badges", "Badges", "At most three short labels."), pOf(PropInt, "rank", "Rank", "In a numbered row."),
-				pOf(PropString, "number", "Channel number", ""), pOf(PropObject, "now", "On now", "{title, start, end}"), pOf(PropObject, "next", "On next", "{title, start, end}"),
+				pOf(PropString, "number", "Channel number", ""), pOf(PropInt, "season", "Season number", "Episode cards: the episode's season (0 for specials), sent with episode."), pOf(PropInt, "episode", "Episode number", "Episode cards: the episode's number in its season, when known, so a renderer can label it (\"S2 · E5\") apart from the title."), pOf(PropInt, "episodeEnd", "Last episode", "Episode cards: the last episode a file holds when it holds more than one (\"S2 · E13–14\")."), pOf(PropObject, "now", "On now", "{title, start, end}"), pOf(PropObject, "next", "On next", "{title, start, end}"),
 				pOf(PropIcon, "icon", "Icon", "For tiles and chips without a picture."), pOf(PropInt, "count", "Count", ""),
 				pOf(PropList, "facts", "Facts", "Hero slides: [{id, value}]."), pOf(PropList, "actions", "Buttons", "Hero slides: [{id, label, icon, primary, action}]."), pOf(PropObject, "logo", "Logo", "Hero slides: the title's logo art."),
 			},
@@ -447,7 +452,8 @@ func buildComponents() []ComponentSpec {
 			Props: []PropSpec{
 				pEnum("layout", "Layout", "Backdrop behind the text, poster beside it, or a compact strip.", "backdrop", "backdrop|Backdrop", "poster|Poster beside", "compact|Compact"),
 				pList("actions", "Buttons", "The buttons offered, in order. One the title or the profile can't use is left out.", []string{"play", "restart", "watchLater", "watched", "download", "share"},
-					"play|Play or Resume", "restart|Play from the start", "watchLater|Watch later", "watched|Mark watched", "download|Download", "share|Share", "playOn|Play on another device", "watchParty|Watch party"),
+					"play|Play or Resume", "restart|Play from the start", "shuffle|Shuffle (an album, an artist)", "queue|Add to queue (an album)", "artist|Go to artist (an album)", "watchLater|Watch later", "watched|Mark watched", "download|Download", "share|Share", "playOn|Play on another device", "watchParty|Watch party"),
+				pOf(PropInt, "menuAfter", "Buttons before More", "The first this many buttons stand on their own and the rest go in a More menu (on a TV and a phone; a wide window may show them all). 0: every button stands on its own."),
 				pList("facts", "Facts", "The line of facts under the title, in order.", []string{"year", "runtime", "contentRating", "rating", "genres"},
 					"year|Year", "runtime|Running time", "contentRating|Certificate", "rating|Score", "genres|Genres", "studio|Studio", "artist|Artist (an album or song)", "count|How many it holds", "season|Season and episode",
 					"knownFor|Known for (a person)", "born|Born (a person)", "died|Died (a person)"),
@@ -473,7 +479,7 @@ func buildComponents() []ComponentSpec {
 			Renders: map[string]string{
 				"tv":      "A row of season pills, then the episodes as a row of episode cards (still, \"<n>. <title>\", runtime, two lines of synopsis) that scrolls sideways; focus starts on the next episode to watch.",
 				"phone":   "A season menu button, then the episodes as a vertical list: still at the left with a progress bar, title, runtime and two lines of synopsis.",
-				"desktop": "Season tabs, then a vertical list (style list) or a wrapping grid of episode cards (style cards).",
+				"desktop": "Season tabs, then a vertical list (style list) or a wrapping grid of episode cards (style cards): the still with the running time and progress on it, the episode's number (\"S2 · E5\"), its name and two lines of synopsis; more columns the wider the window, two on a phone without the synopsis. Focus moves by row and column.",
 			},
 			States:  statesData,
 			A11y:    "Role: region labelled \"Episodes\". The season picker is a pop-up button \"Season <n>\"; each episode's label is \"Episode <n>, <title>, <runtime>, <n> percent watched\".",
@@ -485,9 +491,10 @@ func buildComponents() []ComponentSpec {
 				pBool("showNumbers", "Show track numbers", "", true),
 				pBool("showArtist", "Show each track's artist", "For compilations.", false),
 				pBool("showDuration", "Show lengths", "", true),
+				pOf(PropInt, "discs", "Discs", "Made by the server: how many discs the songs are on, when more than one. Head each disc's songs with \"Disc <n>\" (its tracks' disc prop); numbers start at 1 on each."),
 			},
 			Renders: map[string]string{
-				"tv":      "A list down the right two thirds of the screen, one row per track: number, title, length; the playing track in token accent.",
+				"tv":      "Under the header, the full width of the safe area, one row per track: number, title (and its credit under it), length; the playing track in token accent with a playing mark in place of its number. With discs, a \"Disc <n>\" heading before each disc's rows. Every row is a focus stop and the page scrolls to keep the focused row in view.",
 				"phone":   "Full-width rows 56 points tall: number, title over artist, length; swipe actions are the app's own.",
 				"desktop": "A table: #, Title, Artist (when shown), Length; double-click plays.",
 			},
@@ -517,8 +524,10 @@ func buildComponents() []ComponentSpec {
 
 		{Type: "Track", Label: "Track", Icon: "music", Category: "detail", Since: 2, Data: "none", Focus: "item",
 			Description: "One row of a TrackList. Made by the server.",
-			Props: []PropSpec{pOf(PropString, "title", "Title", ""), pOf(PropString, "artist", "Artist", ""), pOf(PropInt, "number", "Number", ""), pOf(PropInt, "durationSec", "Length in seconds", ""),
-				pOf(PropString, "itemId", "Item", ""), pOf(PropNumber, "progress", "Progress", "0 to 1.")},
+			Props: []PropSpec{pOf(PropString, "title", "Title", ""), pOf(PropString, "artist", "Artist", ""), pOf(PropInt, "number", "Number", "Its place on its disc."), pOf(PropInt, "durationSec", "Length in seconds", ""),
+				pOf(PropString, "itemId", "Item", ""), pOf(PropNumber, "progress", "Progress", "0 to 1."),
+				pOf(PropInt, "disc", "Disc", "Which disc it is on, sent only when the list holds more than one."),
+				pOf(PropString, "credit", "Credit", "The song's own artist when it isn't the album's (a guest, a compilation): shown under the title whatever showArtist says.")},
 			A11y: "Role: button. Label as TrackList says."},
 
 		{Type: "Banner", Label: "Banner", Icon: "star", Category: "media", Since: 2, Authored: true, Data: "optional", Focus: "item",
@@ -707,7 +716,7 @@ func buildCardStyles() []CardStyleSpec {
 		{Style: "progress", Label: "Landscape with progress", Shape: "landscape", Aspect: "16/9", Image: []string{"backdrop", "poster"}, Shows: []string{"title", "subtitle", "progress", "remaining"}, TitleLines: 1, SubtitleLines: 1,
 			Description: "A wide card with a progress bar along its bottom edge and how long is left: Continue watching."},
 		{Style: "episode", Label: "Episode", Shape: "landscape", Aspect: "16/9", Image: []string{"backdrop", "poster"}, Shows: []string{"title", "subtitle", "synopsis", "progress", "watched"}, TitleLines: 1, SubtitleLines: 1,
-			Description: "An episode's still with \"<n>. <title>\", its running time and two lines of synopsis.", Kinds: []string{"episode"}},
+			Description: "An episode's still with \"<n>. <title>\", its running time and two lines of synopsis; season and episode carry the numbers on their own.", Kinds: []string{"episode"}},
 		{Style: "square", Label: "Square", Shape: "square", Aspect: "1/1", Image: []string{"square", "poster"}, Shows: []string{"title", "subtitle"}, TitleLines: 1, SubtitleLines: 1,
 			Description: "A square picture with a title and subtitle.", Kinds: []string{"podcast", "audiobook", "track"}},
 		{Style: "album", Label: "Album", Shape: "square", Aspect: "1/1", Image: []string{"square", "poster"}, Shows: []string{"title", "subtitle"}, TitleLines: 1, SubtitleLines: 1,
@@ -723,8 +732,8 @@ func buildCardStyles() []CardStyleSpec {
 			Description: "Box art with the game's name and console.", Kinds: []string{"game"}},
 		{Style: "photo", Label: "Photo", Shape: "square", Aspect: "1/1", Image: []string{"poster", "square"}, Shows: []string{}, TitleLines: 0, SubtitleLines: 0,
 			Description: "The picture alone, cropped square; its name is only read out.", Kinds: []string{"photo"}},
-		{Style: "channel", Label: "Channel", Shape: "landscape", Aspect: "16/9", Image: []string{"logo"}, Shows: []string{"number", "title", "now", "next", "progress"}, TitleLines: 1, SubtitleLines: 2,
-			Description: "A channel's logo on a plain tile, its number and name, what is on now with how far through it is, and what is next.", Kinds: []string{"channel"}},
+		{Style: "channel", Label: "Channel", Shape: "landscape", Aspect: "16/9", Image: []string{"logo", "backdrop"}, Shows: []string{"number", "title", "now", "next", "progress"}, TitleLines: 1, SubtitleLines: 2,
+			Description: "A channel's logo on a plain tile (or, with no logo, a frame of what is on now), its number and name, what is on now with how far through it is, and what is next.", Kinds: []string{"channel"}},
 		{Style: "tile", Label: "Tile", Shape: "landscape", Aspect: "16/9", Image: []string{"backdrop", "poster"}, Shows: []string{"title", "count"}, TitleLines: 1, SubtitleLines: 0,
 			Description: "A wide tile with its name over the picture, or over a plain tile with an icon: a library, a collection.", Kinds: []string{"library", "collection", "view"}},
 		{Style: "plate", Label: "Plate", Shape: "poster", Aspect: "2/3", Image: []string{"poster", "backdrop"}, Shows: []string{"title", "subtitle", "badges"}, TitleLines: 2, SubtitleLines: 1,
@@ -953,11 +962,15 @@ func buildSources() []SourceSpec {
 			Params: []PropSpec{req(pStr("name", "Name", "The param's name.", 40)), pStr("label", "Label", "", 80), pStr("placeholder", "Prompt", "", 80),
 				pBool("multiline", "Several lines", "", false), pInt("maxLength", "Longest", "", 200, 1, 2000)}, Yields: []string{"view"}, Example: example(`{"type":"formField","name":"text","label":"Comment","multiline":true}`)},
 		{Type: "search", Label: "Search results", Icon: "search", Category: "context", Since: 2, CardStyle: "poster", PageKinds: []string{"search"}, Title: "{each}",
-			Description: "What a search finds in one library, among the channels, or among the people credited on titles the profile may see. Nothing under two characters.",
+			Description: "What a search finds: one group of the one search across every library (group, a letter or two wrong still matching), or the older ways, in one library, among the channels, or among the people credited on titles the profile may see. Nothing under two characters.",
 			Params: []PropSpec{req(pOf(PropRef, "query", "Search", "$query on the search page.")), paramLibrary,
 				pEnum("in", "Look in", "", "library", "library|A library", "channels|TV channels", "people|People in the cast and crew"),
+				rev8(pStr("group", "Group", "One group of the one search: films, shows, episodes, artists, albums, songs, audiobooks, podcasts, books, comics, games, karaoke, videos, photos, radio, channels or people. $each in a section repeated over searchGroups.", 20)),
 				rev8(pBool("filterable", "Follows the page's filters", "The page's FilterBar (year, score) narrows what a library search finds.", false)), paramLimit},
-			Yields: []string{"movie", "show", "album", "book", "game", "channel", "person"}, Example: example(`{"type":"search","query":"$query","library":"$each"}`)},
+			Yields: []string{"movie", "show", "album", "book", "game", "channel", "person"}, Example: example(`{"type":"search","query":"$query","group":"$each"}`)},
+		{Type: "recentSearches", Label: "Recent searches", Icon: "history", Category: "personal", Since: 8, CardStyle: "tile", PageKinds: []string{"search"}, Title: "Recent searches",
+			Description: "The profile's last ten searches, newest first, each opening its search again. A search that carries on from the newest one takes its place.",
+			Params:      []PropSpec{paramLimit}, Yields: []string{"view"}, Example: example(`{"type":"recentSearches"}`)},
 	}
 }
 
@@ -977,7 +990,7 @@ func buildConditions() []ConditionSpec {
 		c("hasLibrary", pEnum("", "Has a library of kind", "The profile can open at least one such library.", "", LibraryKinds...)),
 		c("libraryKind", pEnum("", "This library is of kind", "On a library page.", "", LibraryKinds...)),
 		c("capability", pStr("", "Device capability", "Something the client said it has: hdr, touch, pointer, keyboard.", 64)),
-		c("flag", pEnum("", "The server says", "", "", "setupIncomplete|First-time setup isn't finished", "scanning|A library is being scanned", "librariesEmpty|There are no libraries", "hasQuery|Something was searched for", "screenTimeUp|The profile's screen time is over")),
+		c("flag", pEnum("", "The server says", "", "", "setupIncomplete|First-time setup isn't finished", "scanning|A library is being scanned", "librariesEmpty|There are no libraries", "hasQuery|Something was searched for", "hasRecentSearches|The profile has recent searches (the search page only)", "screenTimeUp|The profile's screen time is over")),
 		c("minWidth", pInt("", "Window at least", "Points wide.", 0, 0, 10000)),
 		c("maxWidth", pInt("", "Window at most", "Points wide.", 0, 0, 10000)),
 		c("timeFrom", pStr("", "From time of day", "HH:MM on the server's clock.", 5)),
@@ -1079,6 +1092,7 @@ func buildCatalogue() *Catalogue {
 		Commands:      commandSpecs(),
 		NativeScreens: append([]NativeScreenSpec(nil), nativeScreenSpecs...),
 		TVThemes:      dataFile("tvthemes.json"), Remote: dataFile("remote.json"), Music: dataFile("music.json"),
+		TVLevels: dataFile("tvlevels.json"), SettingsMenu: dataFile("settingsmenu.json"),
 		NativeViews: opts("guide|TV guide grid", "photoTimeline|Photo timeline", "photoMap|Photo map", "coverFlow|Album cover flow"),
 		Icons:       append([]string(nil), Icons...),
 		Placeholders: opts("{user}|The profile's name", "{server}|The server's name", "{greeting}|Good morning, afternoon or evening", "{library}|The page's library",
@@ -1210,6 +1224,7 @@ func commandSpecs() []CommandSpec {
 		{Op: "session.end", Label: "Sign a device out", Description: "Signs out the device params.session.", Method: "DELETE", Path: "/api/sessions/{session}",
 			Params: []CommandParam{{Name: "session", Type: "string", Label: "Device", Required: true}}},
 		{Op: "sessions.endOthers", Label: "Sign out the others", Description: "Signs out every device of the profile but this one.", Method: "DELETE", Path: "/api/sessions"},
+		{Op: "search.forgetRecent", Label: "Clear recent searches", Description: "Forgets the profile's recent searches.", Method: "DELETE", Path: "/api/v1/search/recent"},
 		{Op: "history.clear", Label: "Clear my history", Description: "Forgets what the profile watched and listened to. It cannot be undone.", Method: "DELETE", Path: "/api/me/history"},
 		{Op: "rewind.open", Label: "Rewind", Description: "Client-handled, in the game player: opens the player's rewind panel. No request.", Method: "GET", Path: ""},
 		{Op: "controller.remap", Label: "Remap controls", Description: "Client-handled, in the game player: opens the player's own controller-mapping panel. No request.", Method: "GET", Path: ""},

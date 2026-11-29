@@ -117,8 +117,8 @@ func scanHandler[A, R any](f func(context.Context, A) (R, error)) Handler {
 	}
 }
 
-// StartParams is what a server of module API 5 or newer tells a service as it starts it: where
-// its host API is, and the secret for this start. An older server sends none.
+// StartParams is what the server tells a service as it starts it: where its host API is, and
+// the secret for this start. Every server of module API 6 sends them.
 type StartParams struct {
 	Host      string `json:"host,omitempty"` // http://127.0.0.1:port, this server's host API
 	HostToken string `json:"hostToken,omitempty"`
@@ -127,12 +127,13 @@ type StartParams struct {
 }
 
 var (
-	hostMu   sync.Mutex
-	hostInfo StartParams
+	hostMu     sync.Mutex
+	hostInfo   StartParams
+	hostWarned bool
 )
 
-// Host is where this service's host API is, as the server said at the start; zero when the
-// server is older than module API 5.
+// Host is where this service's host API is, as the server said at the start; zero only before
+// the server's start call.
 func Host() StartParams {
 	hostMu.Lock()
 	defer hostMu.Unlock()
@@ -179,11 +180,15 @@ func helperCalls(c Config, started *Started) func(method string, params json.Raw
 			}
 			// The server asks again now and then, with nothing, to see the process is there: what it
 			// said at the start stands.
+			hostMu.Lock()
 			if p.Host != "" {
-				hostMu.Lock()
 				hostInfo = p
-				hostMu.Unlock()
+			} else if hostInfo.Host == "" && !hostWarned {
+				// Every server of module API 6 says where its host API is in its first start call.
+				hostWarned = true
+				fmt.Fprintln(os.Stderr, "the server's start call didn't say where its host API is, so host calls will fail")
 			}
+			hostMu.Unlock()
 			return started, nil, nil
 		}
 		if strings.HasPrefix(method, "lifecycle.") && c.Lifecycle != nil {
