@@ -45,8 +45,12 @@ func TestCoreIsTheServersCopy(t *testing.T) {
 	for _, f := range files {
 		if !strings.HasSuffix(f, "_test.go") {
 			b, _ := os.ReadFile(f)
-			want[filepath.Base(f)] = b
+			want[filepath.Base(f)] = bytes.ReplaceAll(b, []byte(`"github.com/wittywilla/wittymediaserver/internal/i18n"`), []byte(`"github.com/wittywilla/wittymodule/sdui/core/i18n"`))
 		}
+	}
+	// The server's i18n package comes along, for the words the library marks.
+	if b, err := os.ReadFile(filepath.Join(server, "internal", "i18n", "i18n.go")); err == nil {
+		want["i18n/i18n.go"] = b
 	}
 	for _, d := range []string{"data", "experiences"} {
 		files, _ := filepath.Glob(filepath.Join(src, d, "*.json"))
@@ -56,8 +60,8 @@ func TestCoreIsTheServersCopy(t *testing.T) {
 		}
 	}
 	have, _ := filepath.Glob(filepath.Join("core", "*.go"))
-	for _, d := range []string{"data", "experiences"} {
-		more, _ := filepath.Glob(filepath.Join("core", d, "*.json"))
+	for _, d := range []string{"data", "experiences", "i18n"} {
+		more, _ := filepath.Glob(filepath.Join("core", d, "*"))
 		have = append(have, more...)
 	}
 	if len(have) != len(want) {
@@ -66,7 +70,7 @@ func TestCoreIsTheServersCopy(t *testing.T) {
 	for _, f := range have {
 		b, _ := os.ReadFile(f)
 		key := filepath.Base(f)
-		if d := filepath.Base(filepath.Dir(f)); d == "data" || d == "experiences" {
+		if d := filepath.Base(filepath.Dir(f)); d == "data" || d == "experiences" || d == "i18n" {
 			key = d + "/" + key
 		}
 		if w, ok := want[key]; !ok || !bytes.Equal(b, w) {

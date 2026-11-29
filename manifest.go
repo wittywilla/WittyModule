@@ -33,10 +33,16 @@ import (
 // API 5 makes a module own its whole feature: its HTTP routes, the screens it adds to the web
 // app, its data and its lifecycle, declared in integration.json (integration.go), and a host API
 // it calls back on (package host). It broke the contract, so it is also the oldest a server
-// takes: a server takes API 5 only, with no backwards compatibility.
+// takes.
+//
+// API 6 is API 5 made for WittyMediaServer 0.9: every server it runs on has the host API, so
+// a service can count on its address and secret; every version says how finished it is
+// (status); a web bundle reads --bar-space and --sub-bar, never --topbar-h; and maxServer is a
+// series such as 0.9.x, never 0.x. A server takes API 6 only, and only a module made for its
+// own series: nothing built for an older server runs on it.
 const (
-	API    = 5
-	MinAPI = 5
+	API    = 6
+	MinAPI = 6
 )
 
 // SDUIFile is the name of a module's SDUI beside its manifest.
@@ -53,7 +59,7 @@ func (m *Manifest) NeedsSDUI() bool {
 }
 
 // FirstServer is the first server this API is for, and what a module's minServer starts from.
-const FirstServer = "0.6.0-alpha"
+const FirstServer = "0.9.0-alpha"
 
 // How a release of a plugin reaches the server.
 const (
@@ -129,9 +135,10 @@ type Manifest struct {
 	// Pages are the pages it adds to the app, which its web bundle draws.
 	Pages []Page `json:"pages,omitempty"`
 
-	// Status says how finished this version is (module API 4 adds it; an older server ignores
-	// it): stable when left out, beta, experimental or incomplete. StatusNote says, in one
-	// line, what isn't done or may break, and is required for experimental and incomplete.
+	// Status says how finished this version is: stable, beta, experimental or incomplete.
+	// Module API 6 requires it (an API 5 version may leave it out, which means stable).
+	// StatusNote says, in one line, what isn't done or may break, and is required for
+	// experimental and incomplete.
 	Status     string `json:"status,omitempty"`
 	StatusNote string `json:"statusNote,omitempty"`
 }
@@ -241,10 +248,16 @@ func (m *Manifest) Problems() []Problem {
 	if !minOK {
 		bad("minServer", "minServer %q is not a version", m.MinServer)
 	}
-	if _, _, ok := parseMax(m.MaxServer); !ok {
+	if series, _, ok := parseMax(m.MaxServer); !ok {
 		bad("maxServer", "maxServer %q is not a version or a series such as 0.5.x", m.MaxServer)
 	} else if minOK && !atMost(m.MinServer, m.MaxServer) {
 		bad("maxServer", "minServer %s is past maxServer %s", m.MinServer, m.MaxServer)
+	} else if m.API >= 6 && series != nil && len(series) < 2 {
+		bad("maxServer", "maxServer %s covers every %d.x server: from module API 6 it is one series, such as 0.9.x", m.MaxServer, series[0])
+	}
+	if m.API >= 6 && m.Status == "" {
+		bad("status", "from module API 6 every version says how finished it is: %s, %s, %s or %s",
+			StatusStable, StatusBeta, StatusExperimental, StatusIncomplete)
 	}
 	switch m.Delivery {
 	case DeliveryHelper, DeliveryProgram:

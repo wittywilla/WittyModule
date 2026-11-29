@@ -36,7 +36,7 @@ var extraInside map[string]string
 func fakeReleaseWith(t *testing.T, ver, ui, more string) string {
 	t.Helper()
 	dir := t.TempDir()
-	man := fmt.Sprintf(`{"id":"wittyplay","name":"WittyPlay","version":%q,"license":"Apache-2.0","repo":"wittywilla/WittyPlay","delivery":"helper","entry":"wittyplay-module","api":%d,"minServer":"0.6.0-alpha","maxServer":"0.6.x","summary":"Games.","group":"play"%s}`, ver, wittymodule.API, more)
+	man := fmt.Sprintf(`{"id":"wittyplay","name":"WittyPlay","version":%q,"license":"Apache-2.0","repo":"wittywilla/WittyPlay","delivery":"helper","entry":"wittyplay-module","api":%d,"minServer":"0.9.0-alpha","maxServer":"0.9.x","status":"stable","summary":"Games.","group":"play"%s}`, ver, wittymodule.API, more)
 	manName := wittymodule.ManifestName("wittyplay", ver)
 	top := wittymodule.TopFolder("wittyplay", ver, "linux", "amd64")
 	inside := map[string][]byte{wittymodule.ManifestFile: []byte(man), "wittyplay-module": []byte("a program"),
@@ -125,7 +125,7 @@ func TestCatalogAddFromARelease(t *testing.T) {
 	}
 	// What its sdui.json adds, summed up from the file in the signed archive.
 	want := wittymodule.CatalogUI{Pages: []wittymodule.CatalogUIPage{{ID: "wittyplay", Title: "Games"}}, Navigation: []string{"Games"}, Settings: true}
-	if v.UI == nil || !reflect.DeepEqual(*v.UI, want) || v.Status != "" {
+	if v.UI == nil || !reflect.DeepEqual(*v.UI, want) || v.Status != wittymodule.StatusStable {
 		t.Fatalf("ui %+v, status %q", v.UI, v.Status)
 	}
 	man, err := wittymodule.ParseManifest(mustRead(t, filepath.Join(dir, wittymodule.ManifestName("wittyplay", "0.3.0"))))
@@ -269,13 +269,13 @@ func TestFileInArchive(t *testing.T) {
 	}
 }
 
-// An API 5 release carries integration.json; the catalogue sums it up, and refuses one that's
+// An API 5-and-later release carries integration.json; the catalogue sums it up, and refuses one that's
 // missing or that a server would refuse.
 func TestCatalogAddTakesIntegration(t *testing.T) {
 	const integ = `{"format":"wittymodule-integration","formatVersion":1,"module":"wittyplay","feature":"games",
   "http":[{"path":"/games/{id}/play","methods":["POST"],"auth":"user","item":"id"}]}`
 	defer func() { extraInside = nil }()
-	api5 := `,"api":5`
+	api5 := `,"api":6`
 	cat := filepath.Join(t.TempDir(), "catalog.json")
 
 	extraInside = map[string]string{wittymodule.IntegrationFile: integ}
@@ -297,7 +297,7 @@ func TestCatalogAddTakesIntegration(t *testing.T) {
 	dir = fakeReleaseWith(t, "0.5.1", playUI, api5)
 	pub = signRelease(t, dir, "0.5.1")
 	if err := catalogAdd(cat, "", "", pub, "WittyWilla", []string{dir}); err == nil || !strings.Contains(err.Error(), wittymodule.IntegrationFile) {
-		t.Fatalf("an API 5 release without integration.json was listed: %v", err)
+		t.Fatalf("an API 6 release without integration.json was listed: %v", err)
 	}
 
 	extraInside = map[string]string{wittymodule.IntegrationFile: strings.Replace(integ, `"auth":"user"`, `"auth":"anyone"`, 1)}
