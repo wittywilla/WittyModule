@@ -20,7 +20,7 @@ What a [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) module
 
 WittyMediaServer 0.9.0-alpha takes module API 6 only, made for 0.9, with no backwards compatibility: a module built for an older server is turned off (nothing it saved is lost) until it's updated. This version of WittyModule is module API 6 (`api: 6` in [module.json](module.json)). Every module in the store is built with it, and the server uses the same code to read and check what a module says about itself.
 
-It's a library, not a module you install: a server gets it inside the modules built with it, so there's nothing to add from the store. Its own manifest gives WittyMediaServer 0.9.0-alpha through 0.9.x as its range, and a module built with it runs on a 0.9 server. People add the modules themselves in **Settings → Modules → Browse the store → Add**.
+It's a library, not a module you install: a server gets it inside the modules built with it, so there's nothing to add from the store. Its own manifest gives WittyMediaServer 0.9.0-alpha through 0.9.x as its range, and a module built with it runs on a 0.9 server. People add the modules themselves in **Settings → Module store**, on the **Browse** tab, with **Install**.
 
 ## What it does
 
@@ -36,7 +36,7 @@ func main() {
 }
 ```
 
-- **What a module adds to a server:** `integration.json`, which every installed module carries from module API 5: its routes, its web part, its own data, its lifecycle calls and its scan hooks. WittyMediaServer's docs/MODULES-API5.md describes it.
+- **What a module adds to a server:** `integration.json`, which every installed module carries: its routes, its web part, its own data, its lifecycle calls and its scan hooks. WittyMediaServer's docs/MODULES-API5.md describes it (the file keeps its old name; it covers module API 6).
 - **The module's SDUI:** `sdui/` writes and checks the `sdui.json` every installed module carries: what it adds to every app, as data the server checks and every app draws. `kit/sdui/` is the same for web bundles in TypeScript. WittyMediaServer's docs/SDUI-MODULES.md describes it.
 - **Services:** `service/` is both ends of a helper that takes calls that overlap and connections a browser makes straight to it.
 - **The catalogue:** the code that reads and checks a store's signed list of modules.
@@ -112,7 +112,7 @@ To make or refresh a module's workflows:
 kit/module-kit.sh ../WittyPhotos
 ```
 
-**Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.8.1-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order.
+**Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.9.0-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order.
 
 ## Licence
 
@@ -123,7 +123,7 @@ GNU Affero General Public License v3.0 (or later): see [LICENSE](LICENSE) and [N
 
 WittyModule reaches a server inside the projects built with it, so a release has no files of its own: a version tag runs the tests and publishes a release that those projects can require.
 
-Versions move in small steps as work lands. `go run github.com/wittywilla/wittymodule/cmd/wittymodule@v0.5.5 bump .` raises it
+Versions move in small steps as work lands. `go run github.com/wittywilla/wittymodule/cmd/wittymodule@v0.6.0 bump .` raises it
 everywhere it is written (add `-part minor` for a bigger step). A bump isn't a release: nothing is
 tagged or published until you tag it. CI fails when code changed since the last tag and the version
 didn't, because tags never move.

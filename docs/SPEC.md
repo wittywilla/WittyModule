@@ -61,8 +61,8 @@ Several numbers move independently. None of them is the server's version.
 
 | Number | Where | Today | What raises it |
 |---|---|---|---|
-| Specification | This document's title | 5.0 | The major part follows the module API. The minor part rises when the specification is corrected or extended without changing the API. |
-| Module API | `api` in `module.json`; `wittymodule.API` and `MinAPI`; the server's own `API` and `MinAPI` in `internal/modules/sdui.go` | 5, and servers take 5 only | Adding to the contract between a server and its modules raises `API`. Breaking it raises `MinAPI` too, which disables older modules, so that is rare. |
+| Specification | This document's title | 6.0 | The major part follows the module API. The minor part rises when the specification is corrected or extended without changing the API. |
+| Module API | `api` in `module.json`; `wittymodule.API` and `MinAPI`; the server's own `API` and `MinAPI` in `internal/modules/sdui.go` | 6, and servers take 6 only | Adding to the contract between a server and its modules raises `API`. Breaking it raises `MinAPI` too, which disables older modules, so that is rare. |
 | Catalogue format | `format` in `catalog.json`; `wittymodule.CatalogFormat` | 1 | A change readers can't ignore. Adding a field doesn't raise it. |
 | SDUI file format | `format` and `formatVersion` in `sdui.json` | `wittymodule-sdui`, 1 | A change in the file's shape. |
 | SDUI catalogue revision | `catalog` in `sdui.json`; `sdui.CatalogRevision` | 2 | New components, sources or properties in the server's SDUI catalogue. |
@@ -174,7 +174,7 @@ is how an older server reads a newer manifest. `wittymodule.ParseManifest` reads
 | `requires` | list of strings | no | Module IDs it is built on, installed first; at most 64. |
 | `core` | bool | no | Other modules can't do without it, so it can't be taken off a server. |
 | `pages` | list | no | Pages its web part draws in the web app ([section 10](#10-web-parts)): at most 16, only with a part in the browser. Each: `id` (`^[a-z][a-z0-9-]{0,63}$`, unique), `title` (one line of plain text, 1 to 64 bytes), `where` (`main` or `settings`), `icon` (a word, optional), `admin` (bool). |
-| `status` | string | no | `stable` (the same as leaving it out), `beta`, `experimental` or `incomplete` ([section 4](#4-status-saying-a-version-is-unfinished)). |
+| `status` | string | yes | `stable`, `beta`, `experimental` or `incomplete` ([section 4](#4-status-saying-a-version-is-unfinished)). From API 6 every version says one. |
 | `statusNote` | string | for `experimental`, `incomplete` | One line of plain text, at most 500 characters, with no control characters: what isn't done or may break. |
 
 "Plain text" here and below means valid UTF-8 with no control characters (nothing below U+0020, and
@@ -186,7 +186,7 @@ A version says how finished it is with `status`:
 
 | Status | Means | What a server does |
 |---|---|---|
-| `stable`, or none | Nothing known to be missing | Installs it as usual |
+| `stable` | Nothing known to be missing | Installs it as usual |
 | `beta` | Complete, still being tried out | Installs it as usual, and shows the status and any note |
 | `experimental` | Works in parts; may change or break | Shows the note, and installs it only with an [override](#22-overrides) of kind `incomplete` |
 | `incomplete` | Parts are missing, which the note names | The same |
@@ -226,11 +226,12 @@ A version fits a server when all of these hold (`Manifest.Supports`, with the se
 1. **The server's version can be compared.** A server built from a commit with no tag installs
    nothing, and says so.
 2. **`minServer` ≤ the server**, in [version order](#2-identity-and-naming). A pre-release comes
-   before its release, so a module that works on `0.8.0-alpha` says `minServer: 0.8.0-alpha`, not
-   `0.8.0`.
+   before its release, so a module that works on `0.9.0-alpha` says `minServer: 0.9.0-alpha`, not
+   `0.9.0`.
 3. **The server ≤ `maxServer`.** An exact version means exactly that, pre-releases of it included
-   (`0.8.0-rc1` ≤ `0.8.0`, `0.8.1` is past it). A series `A.B.x` covers every release and
-   pre-release whose first two numbers are `A.B`; `A.x` covers every one whose first is `A`.
+   (`0.9.0-rc1` ≤ `0.9.0`, `0.9.1` is past it). A series `A.B.x` covers every release and
+   pre-release whose first two numbers are `A.B`. A whole `A.x` is refused from API 6
+   ([section 3](#3-the-manifest)).
 4. **`MinAPI` ≤ `api` ≤ `API`**, the server's own numbers: 6 to 6 on 0.9.0-alpha. An older `api`
    is refused with words saying the module needs an update; a newer one with words saying it needs
    a newer server.
@@ -704,8 +705,8 @@ address in a catalogue. Text is always shown as text, never as HTML or Markdown.
 **Adding a version.** `wittymodule catalog-add -catalog catalog.json [-base url] [-changelog file]
 [-pub key] [-publisher name] <release folder>` checks the release's signature (with `-pub`), the
 manifest and every archive against the signed list, reads `sdui.json` from the first archive that has
-it (checked against the signed list, the way a server checks it), and refuses a version built for API
-4 with none or one a server would refuse. It fills `status` and `statusNote` from the manifest and
+it (checked against the signed list, the way a server checks it), and refuses a helper, program or web
+version with none or one a server would refuse, and the same for `integration.json`. It fills `status` and `statusNote` from the manifest and
 `ui` from `sdui.json`. A version already listed must have the same files; adding it again changes
 nothing, and the serial goes up only when something changed.
 
@@ -777,22 +778,21 @@ treats it as that module.
 
 An administrator may install a version a server would otherwise refuse, for a reason the server can
 name, after a warning that grows with the risk. This is the server's decision and its code is the
-authority (WittyMediaServer `internal/modules`, behind the feature `module-overrides`; an older server
-simply refuses as before). This section is the contract a module and a store can rely on.
+authority (WittyMediaServer `internal/modules`, behind the feature `module-overrides`). This section is the contract a module and a store can rely on.
 
 **Kinds**, each with a plain warning, by severity:
 
 | Kind | When | Severity |
 |---|---|---|
 | `incomplete` | `status` is `experimental` or `incomplete`; or a version has no `sdui.json`, or one that fails the server's catalogue (the module then runs **without** its SDUI) | 1 |
-| `out-of-range` | This server is outside `minServer`..`maxServer` while the API is within the server's range ("compatibility mode": the range is ignored) | 2 |
+| `out-of-range` | The version needs a newer server than this one (`minServer` is above it) while its API is the server's: the range is then ignored. Never a version made for an older server | 2 |
 | `local-file` | Installed from an uploaded file rather than a catalogue | 2 |
 | `custom` | A module ID this server doesn't know | 3 |
 | `untrusted-key` | Validly signed, by a key not trusted for this module (its fingerprint is shown) | 3 |
 | `weak-sandbox` | Another publisher's module on macOS, where `sandbox-exec` is the only box: it must start inside it, strictly, with no fallback | 3 |
 | `unsigned` | No signature at all | 4 |
 
-**Never overridable**, refused with the reason: a module API outside the server's range (3 to 4);
+**Never overridable**, refused with the reason: a module API other than the server's (6); a version made for an older server than this one;
 a delivery other than the one this server expects for the module; a protocol mismatch (a hello that
 doesn't match); a data format that would lose data; a version withdrawn for security; no build for
 this system; a fork of WittyTuner; `WMS_NO_MODULE_FORKS=1` for anything from another publisher; a
