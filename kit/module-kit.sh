@@ -128,6 +128,12 @@ sdui_kit() { # <folder>
     esac
     cmp -s "$tmp" "$dst/$f" || cat "$tmp" > "$dst/$f"
   done
+  # write-sdui.mjs starts with #!, so a module's CI wants it executable in git too (on Windows git
+  # doesn't see chmod: tell it, once the file is tracked).
+  chmod +x "$dst/write-sdui.mjs"
+  if git -C "$1" ls-files --error-unmatch sdui/kit/write-sdui.mjs >/dev/null 2>&1; then
+    git -C "$1" update-index --chmod=+x sdui/kit/write-sdui.mjs
+  fi
   rm -f "$tmp"
 }
 
