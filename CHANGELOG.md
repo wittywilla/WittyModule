@@ -3,6 +3,13 @@
 What changed in WittyModule, newest first. What changed before it had a repository of its own is in the
 [WittyMediaServer changelog](https://github.com/wittywilla/WittyMediaServer/blob/master/CHANGELOG.md).
 
+## 0.6.0
+
+- **Module API 6, for WittyMediaServer 0.9.** `API` and `MinAPI` are 6 and `FirstServer` is `0.9.0-alpha`: `check` refuses an API 5 manifest, a `minServer` before 0.9.0-alpha, and a `maxServer` that stops before it (it says `0.9.x`). From API 6 a manifest and a catalogue version must say their `status`, and `maxServer` is one series, never `0.x`. Modules for 0.8 servers keep their 0.8 line, built with WittyModule 0.5.6. Specification 6.0.
+- **The host API is always there:** `host.ErrNoHost` is gone; `host.New` still answers an error for a service started outside a server.
+- **Web kit:** the tokens have `--bar-space` (the room the app's bar takes) and `--sub-bar` (a page's own bar) in place of `--topbar-h`.
+- `sdui/core` follows the server's 0.9 `pkg/sdui`, with the server's `i18n` markers copied beside it (`sdui/core/i18n`); `kit/sync-sdui-core.sh` copies both.
+
 ## 0.5.6
 
 - **Safer store text:** names, descriptions and other store and manifest text refuse hidden control and direction characters, and a module's name is checked like the rest.
