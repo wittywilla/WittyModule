@@ -119,7 +119,7 @@ func TestStatus(t *testing.T) {
 		{"unknown status", "alpha", "", false, false},
 		{"wrong case", "Stable", "", false, false},
 	} {
-		m := manifest("0.9.0-alpha", "0.9.x")
+		m := manifest("0.9.5-alpha", "0.9.x")
 		m.Status, m.StatusNote = c.status, c.note
 		ps := m.Problems()
 		if (len(ps) == 0) != c.ok {
@@ -141,7 +141,7 @@ func TestStatus(t *testing.T) {
 		t.Errorf("an API 5 version with no status: %v, reads %q", m5.Problems(), m5.StatusOrStable())
 	}
 	// From API 6, maxServer is one series: 0.x would be every 0.N server.
-	m6 := manifest("0.9.0-alpha", "0.x")
+	m6 := manifest("0.9.5-alpha", "0.x")
 	if ps := m6.Problems(); len(ps) != 1 || ps[0].Field != "maxServer" {
 		t.Errorf("maxServer 0.x on API 6: %v", ps)
 	}

@@ -13,7 +13,7 @@ import (
 )
 
 func testVersion(ver string) CatalogVersion {
-	return CatalogVersion{Version: ver, Delivery: DeliveryHelper, API: API, MinServer: "0.9.0-alpha", MaxServer: "0.9.x", License: "Apache-2.0", Status: StatusStable,
+	return CatalogVersion{Version: ver, Delivery: DeliveryHelper, API: API, MinServer: "0.9.5-alpha", MaxServer: "0.9.x", License: "Apache-2.0", Status: StatusStable,
 		Released: "2026-11-01", Sums: "a-SHA256SUMS.txt", Sig: "a-SHA256SUMS.txt.sig", Manifest: "a-module.json",
 		Platforms: map[string]CatalogFile{"linux-amd64": {URL: "https://github.com/o/r/releases/download/v1/a.tar.gz", Size: 10, SHA256: strings.Repeat("a", 64)}}}
 }
@@ -239,7 +239,7 @@ func TestCatalogMatchesManifest(t *testing.T) {
 	v := testVersion("0.3.0")
 	v.Permissions = []string{PermissionNetwork}
 	good := func() *Manifest {
-		return &Manifest{ID: "wittyplay", Version: "0.3.0", Delivery: DeliveryHelper, API: API, MinServer: "0.9.0-alpha", MaxServer: "0.9.x", License: "Apache-2.0", Permissions: []string{PermissionNetwork}}
+		return &Manifest{ID: "wittyplay", Version: "0.3.0", Delivery: DeliveryHelper, API: API, MinServer: "0.9.5-alpha", MaxServer: "0.9.x", License: "Apache-2.0", Permissions: []string{PermissionNetwork}}
 	}
 	if err := v.MatchesManifest("wittyplay", good()); err != nil {
 		t.Fatal(err)

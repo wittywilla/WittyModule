@@ -34,7 +34,7 @@ const MaxIntegration = 256 << 10
 type Integration struct {
 	Schema        string `json:"$schema,omitempty"`
 	Format        string `json:"format"`        // always IntegrationFormat
-	FormatVersion int    `json:"formatVersion"` // always 1
+	FormatVersion int    `json:"formatVersion"` // always IntegrationFormatVersion
 	Module        string `json:"module"`        // the module's id, as in module.json
 
 	// Host is the host features it needs, as ranges: "http", "web", "sdui", "host". A server
@@ -55,6 +55,12 @@ type Integration struct {
 	Scan *ScanPart `json:"scan,omitempty"`
 	// Network is what the module reaches on the internet by itself.
 	Network *NetworkPart `json:"network,omitempty"`
+
+	// Extends is what it adds to the host's extension points (module API 7, extend.go).
+	Extends *Extends `json:"extends,omitempty"`
+	// Provides are the shared features it offers other modules; Uses, those it uses.
+	Provides []Feature    `json:"provides,omitempty"`
+	Uses     []FeatureUse `json:"uses,omitempty"`
 }
 
 // NetworkPart lists every host a module contacts by itself, each with why: shown at install,
@@ -71,6 +77,10 @@ type NetworkHost struct {
 
 // IntegrationFormat is integration.json's format.
 const IntegrationFormat = "wittymodule-integration"
+
+// IntegrationFormatVersion is its version: 2 from module API 7 (extends, provides, uses, and a
+// host range for every host feature used). A server reads this version only.
+const IntegrationFormatVersion = 2
 
 // Route is one HTTP route the module answers. The server mounts it at /api/modules/<id><path>
 // (and /api/v1/modules/...), checks who may call it before the module hears of the request, and
@@ -277,6 +287,9 @@ const (
 	HostAPI  = "host" // the host API a module calls back on
 )
 
+// HostFeatureNames are every host feature a module may name a range for.
+var HostFeatureNames = []string{HostHTTP, HostWeb, HostSDUI, HostAPI, HostExt, HostFeatures}
+
 // NeedsIntegration reports whether a version must carry integration.json: one a server runs or
 // loads.
 func (m *Manifest) NeedsIntegration() bool {
@@ -325,15 +338,15 @@ func (in *Integration) Check(m *Manifest) []Problem {
 	if in.Format != IntegrationFormat {
 		add("format", "must be %q", IntegrationFormat)
 	}
-	if in.FormatVersion != 1 {
-		add("formatVersion", "must be 1")
+	if in.FormatVersion != IntegrationFormatVersion {
+		add("formatVersion", "must be %d", IntegrationFormatVersion)
 	}
 	if in.Module != m.ID {
 		add("module", "must be this module's id, %q", m.ID)
 	}
 	for k, v := range in.Host {
-		if !slices.Contains([]string{HostHTTP, HostWeb, HostSDUI, HostAPI}, k) {
-			add("host."+k, "isn't a host feature (http, web, sdui, host)")
+		if !slices.Contains(HostFeatureNames, k) {
+			add("host."+k, "isn't a host feature (%s)", strings.Join(HostFeatureNames, ", "))
 		} else if !rangeExpr.MatchString(v) {
 			add("host."+k, "%q isn't a range such as \">=1 <2\"", v)
 		}
@@ -567,6 +580,8 @@ func (in *Integration) Check(m *Manifest) []Problem {
 			add("scan.facet", "%q isn't a facet name", sc.Facet)
 		}
 	}
+	in.checkExtends(m, add)
+	in.checkHostRanges(m, add)
 	if (len(in.HTTP) > 0 || in.Lifecycle != nil || in.Data != nil || in.Scan != nil) && m.Delivery != DeliveryHelper {
 		add("http", "routes, data, lifecycle and scan hooks need a module with a service (delivery helper)")
 	}
@@ -628,6 +643,8 @@ type IntegrationSummary struct {
 	Data     bool     `json:"data,omitempty"`
 	Feature  string   `json:"feature,omitempty"`
 	Scans    []string `json:"scans,omitempty"` // kinds of library it scans
+	// Extends is what it adds to the extension points and the shared features it offers and uses.
+	Extends *ExtendsSummary `json:"extends,omitempty"`
 }
 
 // Summary sums the file up.
@@ -644,5 +661,6 @@ func (in *Integration) Summary() IntegrationSummary {
 	if in.Scan != nil {
 		s.Scans = append(s.Scans, in.Scan.LibraryKinds...)
 	}
+	s.Extends = in.extendsSummary()
 	return s
 }

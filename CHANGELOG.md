@@ -3,6 +3,18 @@
 What changed in WittyModule, newest first. What changed before it had a repository of its own is in the
 [WittyMediaServer changelog](https://github.com/wittywilla/WittyMediaServer/blob/master/CHANGELOG.md).
 
+## 0.6.1-alpha
+
+- **Module API 7: extension points and shared features**, for WittyMediaServer 0.9.5-alpha and newer ([docs/EXTENSION-POINTS.md](docs/EXTENSION-POINTS.md)). `API` and `MinAPI` are 7, and `FirstServer` is `0.9.5-alpha`: `check` refuses an API 6 manifest and a `minServer` before 0.9.5-alpha. Specification 7.0.
+- `integration.json` is format version 2. It adds:
+  - `extends`: menus other than the main one, item and library actions, player controls and background jobs;
+  - `provides` and `uses`: shared features, with a name, a version and a range.
+- A module names a range in `host` for every host feature it uses: `http`, `web`, `host`, and the new `ext` and `features`. It needs nothing else from a server.
+- **The service:** `service.Config.Jobs` answers `job.run`, and `service.Config.Features` answers `feature.call`.
+- **The host API (version 3):** `host.Client.Feature` and `CallFeature`, with `host.ErrNoFeature`.
+- **The template module**, `template/wittyhello`, uses every extension point. Its tests show that a module built only from the public packages passes every check a server makes and answers every call a server makes.
+- The catalogue's integration summary carries `extends`: what a version adds, and which features it offers and uses.
+
 ## 0.6.0
 
 - **Module API 6, for WittyMediaServer 0.9.** `API` and `MinAPI` are 6 and `FirstServer` is `0.9.0-alpha`: `check` refuses an API 5 manifest, a `minServer` before 0.9.0-alpha, and a `maxServer` that stops before it (it says `0.9.x`). From API 6 a manifest and a catalogue version must say their `status`, and `maxServer` is one series, never `0.x`. Modules for 0.8 servers keep their 0.8 line, built with WittyModule 0.5.6. Specification 6.0.

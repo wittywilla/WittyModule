@@ -191,7 +191,7 @@ func TestTaskReportValidate(t *testing.T) {
 func TestManifestPages(t *testing.T) {
 	base := func() *Manifest {
 		return &Manifest{ID: "wittystats", Name: "WittyStats", Version: "0.1.0", Repo: "wittywilla/WittyStats", Delivery: DeliveryWeb, Entry: "index.js",
-			API: API, MinServer: "0.9.0-alpha", MaxServer: "0.9.x", Status: StatusStable, Pages: []Page{{ID: "stats", Title: "Statistics", Where: PageMain, Icon: "chart", Admin: true}}}
+			API: API, MinServer: "0.9.5-alpha", MaxServer: "0.9.x", Status: StatusStable, Pages: []Page{{ID: "stats", Title: "Statistics", Where: PageMain, Icon: "chart", Admin: true}}}
 	}
 	if err := base().ValidateRelease(); err != nil {
 		t.Fatal(err)
