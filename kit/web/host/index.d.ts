@@ -61,11 +61,24 @@ export interface Registration {
   settings?: Record<string, ComponentType<{ host: ModuleHost }>>
   /** A first-run step: given the setup wizard's own step props (next, back, info, …). */
   setup?: Record<string, ComponentType<Record<string, unknown>>>
+  /** Shared features the module offers other bundles (integration.json provides, with web: true), by name: what
+   * their host.features.get(name) gives them. Module API 7, web host API 6. */
+  features?: Record<string, unknown>
+}
+
+/** A shared feature another module's bundle offers (host.features.get). */
+export interface FeatureFound {
+  name: string
+  /** The version in use: check it fits the range in your integration.json uses. */
+  version: string
+  module: string
+  /** What that bundle's register returned under features[name]. */
+  value: unknown
 }
 
 /** The host one module is given. */
 export interface ModuleHost {
-  version: 5
+  version: 6
   module: string
   /** Whether the app offers a host feature (web, frames, cards, settings, routes) at a version. */
   has(feature: string, v?: number): boolean
@@ -97,6 +110,20 @@ export interface ModuleHost {
     usePageRegions(): unknown
   }
   input: { focusFirst(): boolean }
+  /** How much of a screen a television offers (tvLevels 1): the server's table by address and by part, and the
+   * app's parts that say to use a computer. */
+  tv: {
+    screenFor(path: string): unknown
+    partLevel(part: string): unknown
+    OnAComputer: ComponentType<Record<string, unknown>>
+    OnAComputerDialog: ComponentType<Record<string, unknown>>
+    PartNote: ComponentType<Record<string, unknown>>
+    TvPart: ComponentType<Record<string, unknown>>
+    ViewOnly: ComponentType<Record<string, unknown>>
+  }
+  /** Shared features other modules' bundles offer (web host API 6, has('features')): null when no module in use
+   * offers it to this person. */
+  features: { get(name: string): Promise<FeatureFound | null> }
 }
 
 /** The app's own parts a bundle may import as `@wms/app/<path>` (kit/web/app-exports.json lists
