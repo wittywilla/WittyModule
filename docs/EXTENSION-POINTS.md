@@ -1,0 +1,289 @@
+# Extension points and shared features (module API 7)
+
+Module API 7 opens WittyMediaServer to every module in the same way. This project's modules and
+anyone else's use the same manifest and the same public packages. No module gets a private hook, a
+special case or a code path of its own in the server. A module adds to the host only through
+the **extension points** below. It offers features to other modules, and uses theirs, only through
+the host's **shared-feature registry**.
+
+A module needs nothing from a server except what it names:
+
+- `minServer` and `maxServer` in `module.json`;
+- a range for every host feature it uses, in `integration.json`'s `host`.
+
+A server that offers less refuses the module and says why. An app too old to draw an extension
+point hides it and never breaks.
+
+The template module, [`template/wittyhello`](../template/wittyhello), uses every extension point. Its
+tests show that a module built only from WittyModule's public packages passes every check a server
+makes and answers every call a server makes. To start a new module, copy that folder.
+
+## Contents
+
+- [What a module declares, and where](#what-a-module-declares-and-where)
+- [Host features and their ranges](#host-features-and-their-ranges)
+- [Running something: `run`](#running-something-run)
+- [Menus and menu items](#menus-and-menu-items)
+- [Navigation and pages](#navigation-and-pages)
+- [Settings sections](#settings-sections)
+- [Item actions](#item-actions)
+- [Home rows](#home-rows)
+- [Player controls](#player-controls)
+- [Background jobs](#background-jobs)
+- [API routes](#api-routes)
+- [Shared features](#shared-features)
+- [How every app draws them](#how-every-app-draws-them)
+- [Rules every extension point follows](#rules-every-extension-point-follows)
+
+## What a module declares, and where
+
+| Extension point | Declared in | Drawn or run by |
+|---|---|---|
+| The main menu | `sdui.json` `navigation` | Every app's own menu |
+| Other menus: account, Add, admin | `integration.json` `extends.menus` | Every app, from `GET /api/v1/extensions` |
+| Pages | `sdui.json` `pages` | Every app (server-driven) |
+| Web screens of its own | `integration.json` `web.routes` | The web app and the desktop app only |
+| Settings sections | `sdui.json` `settings` | Every app's own Settings |
+| A web screen in Settings | `integration.json` `web.settings` | The web app |
+| Item actions and library actions | `integration.json` `extends.actions` | Every app's item and library menus |
+| Home rows | `sdui.json` `inserts` with `"page": "home"` | Every app's Home |
+| Player controls | `integration.json` `extends.playerControls` | Every app's player |
+| Background jobs | `integration.json` `extends.jobs` | The server's job runner, shown in Tasks |
+| API routes | `integration.json` `http` | The server's route proxy |
+| Shared features | `integration.json` `provides` and `uses` | The host's registry |
+
+`sdui.json` and the parts of `integration.json` not listed here (`web.cards`, `players`, `readers`,
+`setup`, `scan`, `live`, `data`, `lifecycle`, `network`) are described in WittyMediaServer's
+`docs/SDUI-MODULES.md` and `docs/MODULES-API5.md`.
+
+## Host features and their ranges
+
+`integration.json` is format version 2. Its `host` object names a range for **every** host feature
+the module uses. `wittymodule check` and the server both refuse a file that uses one without
+naming it.
+
+| Host feature | Needed when the module has | WittyMediaServer 0.9.5-alpha offers |
+|---|---|---|
+| `http` | `http` routes | 1 |
+| `web` | a web part | 6 |
+| `sdui` | (its `sdui.json` names its catalogue revision instead) | 8 |
+| `host` | a service (`delivery: helper`), which calls the host API | 3 |
+| `ext` | anything in `extends` | 1 |
+| `features` | `provides` or `uses` | 1 |
+
+A range is one or two comparisons: `">=1 <2"`, `">=3"`, `"1"`. Write the version you tested
+against as the lower bound and the next major as the upper bound.
+
+## Running something: `run`
+
+A menu entry, an action and a player control all say what happens when someone chooses them. They
+use a `run` with **exactly one** of these:
+
+| Field | What happens |
+|---|---|
+| `op` | One of the module's SDUI ops (`sdui.ops`). The server calls the op's route for the person who chose it. Where there is an item, the item's id fills the route's item parameter, and the server checks the person may see that item first. |
+| `route` | A place in the app, such as `/page/wittyhello` or `/item/{id}/credits`. `{id}` is the item's id. |
+| `page` | One of the module's own SDUI pages, by id (`<module>` or `<module>-…`). Every app can open it. |
+
+Prefer `op` or `page`. A native app can draw both, while a `route` it doesn't know is hidden.
+
+## Menus and menu items
+
+The **main menu** is `sdui.json`'s `navigation` (see `docs/SDUI-MODULES.md`, Navigation). Every
+other host menu is `extends.menus`:
+
+```json
+"extends": { "menus": [
+  { "id": "wittyhello-tidy", "menu": "admin", "label": "Tidy notes", "icon": "sparkles", "admin": true, "run": { "op": "wittyhello.tidy" } },
+  { "id": "wittyhello-mine", "menu": "account", "label": "My notes", "icon": "list", "run": { "page": "wittyhello" } }
+] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | yes | `<module>` or `<module>-…`, unique among the module's menu entries |
+| `menu` | yes | `account` (the person's own menu), `add` (the Add menu) or `admin` (the administrator's tools) |
+| `label` | yes | One line of plain text, at most 40 characters |
+| `icon` | no | One of the host's icons (the SDUI catalogue's `Icons`), so every app draws the same picture |
+| `admin` | for `admin` | Shown to administrators only |
+| `run` | yes | [What happens](#running-something-run) |
+
+Entries go after the host's own entries, in order of module id and then file order.
+
+## Navigation and pages
+
+- **Pages** are `sdui.json` `pages`. Every app draws them, TVs included.
+- **A web screen of the module's own** is `integration.json` `web.routes`, drawn by the module's web
+  bundle. A TV app never shows it. Anything a person needs on a TV also needs an SDUI page.
+
+## Settings sections
+
+- **Every app:** `sdui.json` `settings`. The module describes its settings, and each app draws them
+  with its own controls under Settings → Modules → the module. A `slot` places a page in one of
+  Settings' own places instead.
+- **The web app only:** `integration.json` `web.settings`, for a richer section the module's bundle
+  draws. Describe the same settings in `sdui.json` too, so native apps aren't left without them.
+
+## Item actions
+
+```json
+"extends": { "actions": [
+  { "id": "wittyhello-note", "on": "item", "label": "Add a note", "icon": "list", "run": { "op": "wittyhello.note.add" } },
+  { "id": "wittyhello-all", "on": "library", "label": "Notes in this library", "icon": "list", "run": { "route": "/page/wittyhello" } }
+] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | yes | `<module>` or `<module>-…` |
+| `on` | yes | `item`: a title's menu, its page and its card's long press. `library`: a library's menu |
+| `label`, `icon` | label | As for menus |
+| `mediaKinds` | no | Only items of these kinds (`movie`, `episode`, `game`, …). For `item` actions only |
+| `libraryKinds` | no | Only items in, or libraries of, these kinds |
+| `admin` | no | Administrators only |
+| `confirm` | no | A question, at most 200 characters, asked before the action runs. Use it for something that can't be undone |
+| `run` | yes | [What happens](#running-something-run) |
+
+The server hides an action from a profile kept from the module's `feature`. It runs an `op` only
+after checking the item, exactly as for the module's own route.
+
+## Home rows
+
+A home row is an `sdui.json` **insert** into the built-in page `home`:
+
+```json
+"inserts": [ { "page": "home", "after": "continue", "section": { "id": "wittyhello-home", "component": "Shelf", "source": { "type": "wittyhello.recent" } } } ]
+```
+
+It is an ordinary section afterwards. A profile can move it or hide it, and an administrator who
+replaced Home with their own page doesn't get it (`docs/SDUI-MODULES.md`, Inserts).
+
+## Player controls
+
+```json
+"extends": { "playerControls": [
+  { "id": "wittyhello-bookmark", "label": "Bookmark this moment", "icon": "star", "place": "bar", "mediaKinds": ["movie", "episode"], "run": { "op": "wittyhello.bookmark" } }
+] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id`, `label`, `icon` | id, label | As for actions. A control on the `bar` needs an icon: it is drawn as one, with the label as its accessible name and tooltip |
+| `place` | yes | `bar`: the player's own row of buttons. `menu`: the player's menu, or the remote's menu button |
+| `mediaKinds` | no | Only while playing these kinds |
+| `admin` | no | Administrators only |
+| `run` | yes | An `op` or a `page`, never a `route`: a control doesn't leave the player. An op's request carries `{"at": seconds}` |
+
+## Background jobs
+
+```json
+"extends": { "jobs": [ { "id": "wittyhello-tidy", "label": "Tidy notes on removed titles", "every": "24h", "atStart": true, "time": "10m" } ] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id`, `label` | yes | The label is shown in Tasks, at most 60 characters |
+| `every` | no | How often it runs, from `1m` to `168h`. Left out, it runs only at start or when an administrator runs it from Tasks |
+| `atStart` | no | Run once soon after the server starts or the module is turned on |
+| `time` | no | The longest a run may take before the server stops it: `1s` to `24h`, `1h` when left out |
+
+The server's job runner owns the schedule:
+
+- It calls the module's service with `job.run` (`wittymodule.CallJobRun`), giving `JobArgs`: the id,
+  and why it runs (`schedule`, `start` or `admin`).
+- It never runs two of one job at once, and doesn't run jobs while the module is off.
+- It shows each run in Tasks.
+- A job reports its progress through the host API's `Task`. An error it returns is shown in Tasks.
+
+In Go, answer jobs with `service.Config.Jobs`, a map from job id to function.
+
+## API routes
+
+`integration.json` `http`, unchanged from module API 5. The server mounts each route at
+`/api/modules/<id>/…`. Before the module hears of a request, the server checks:
+
+- who may call it (`auth`);
+- the profile's feature and screen time;
+- the item;
+- body size and time limits.
+
+See `docs/MODULES-API5.md` in WittyMediaServer.
+
+## Shared features
+
+A module can offer a feature through the host for other modules to use: a channel guide, a
+picture-in-picture player, a credits finder. It has a declared name and version. Another module
+uses it by name and version range, and never imports the offering module's code or calls its routes
+directly.
+
+```json
+"provides": [ { "name": "hello.notes", "version": "1.0.0", "calls": ["count"], "label": "Notes on titles" } ],
+"uses":     [ { "name": "tv.guide", "range": ">=1.0.0 <2.0.0", "optional": true } ]
+```
+
+**Offering one (`provides`)**
+
+| Field | Required | What it is |
+|---|---|---|
+| `name` | yes | Dotted lower case: `tv.guide`, `player.pip`, `disc.playback`. The first part names the area, not the module, so another module can offer a replacement |
+| `version` | yes | The contract's semantic version. A change that breaks callers raises the major |
+| `calls` | for a service | The calls it answers. The service answers `feature.call` (`wittymodule.CallFeature`) with a `FeatureCall`; in Go, `service.Config.Features` |
+| `web` | for a web part | The module's web bundle registers the feature for other bundles (`register(host)` returns `features`, and `host.features.get(name)` finds it) |
+| `label` | no | What the store shows |
+
+**Using one (`uses`)**
+
+| Field | Required | What it is |
+|---|---|---|
+| `name` | yes | The feature |
+| `range` | yes | The versions the module works with: one or two comparisons of full versions, `">=1.2.0 <2.0.0"` |
+| `optional` | no | The module runs without it. Otherwise the server doesn't turn the module on until a module offering the feature, in range, is in use, and the store offers to add one |
+
+**The rules the registry keeps**
+
+- **One provider per name.** A second module offering the same name can't be turned on while the
+  first is. The administrator chooses which one to keep, and the store says so.
+- **Calls go through the host:** `POST /host/v1/features/{name}/{call}` (`host.Client.CallFeature`).
+  The server checks the caller lists the feature in `uses`, and that the version in use is in the
+  caller's range. It then passes the call to the provider, with who is calling and the person it is
+  for.
+- **The provider checks the person's access with the host.** It never takes the caller's word: the
+  caller is another module.
+- **Asking first.** `GET /host/v1/features/{name}` (`host.Client.Feature`) says whether a feature is
+  there, at what version and from which module. An optional feature that isn't there is
+  `host.ErrNoFeature`.
+- **Everyone can see it.** Administrators see every feature in use and who offers it at
+  `GET /api/v1/modules/features`, and the store shows each module's `provides` and `uses`.
+
+## How every app draws them
+
+The server resolves the extension points for each person, so an app holds no code for any one
+module:
+
+- `GET /api/v1/extensions` returns the menus, actions and player controls this profile may see,
+  from the modules in use and turned on. Each comes with `module`, `id`, `label`, `icon`, where it
+  goes, its filters and its `run`.
+- An app draws each one with its own components, the same way on every platform. It filters
+  actions by the item's kind and library kind, and controls by what is playing.
+- When chosen:
+  - `op`: `POST /api/v1/extensions/run`, with `{module, id, item?, at?}`;
+  - `page`: open the module's page;
+  - `route`: go there, or hide the entry if the app can't.
+- An app that doesn't know an extension point leaves it out. The server's `ext` version says which
+  points there are.
+
+## Rules every extension point follows
+
+1. **Ids are the module's.** Every id is `<module>` or `<module>-…`, and unique within its kind of
+   extension point.
+2. **Words are plain text.** One line, with no hidden characters, within the stated length. They are
+   shown as written, and a module translates them itself in its own `i18n`.
+3. **Icons come from the host's set**, so every app draws the same picture.
+4. **The person's access is the server's to check:**
+   - an entry for administrators is never sent to anyone else;
+   - a profile kept from the module's `feature` sees none of its entries;
+   - an op is checked like the module's own route.
+5. **Nothing is private.** There is no field, hook or code path for one particular module. What one
+   module needs, any module can use, and it is documented here.
+6. **Missing means hidden, never broken.** While a module is off or absent, everything it added
+   disappears, and a module that `uses` it without `optional` is turned off with the reason.

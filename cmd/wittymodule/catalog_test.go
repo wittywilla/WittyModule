@@ -36,11 +36,11 @@ var extraInside map[string]string
 func fakeReleaseWith(t *testing.T, ver, ui, more string) string {
 	t.Helper()
 	dir := t.TempDir()
-	man := fmt.Sprintf(`{"id":"wittyplay","name":"WittyPlay","version":%q,"license":"Apache-2.0","repo":"wittywilla/WittyPlay","delivery":"helper","entry":"wittyplay-module","api":%d,"minServer":"0.9.0-alpha","maxServer":"0.9.x","status":"stable","summary":"Games.","group":"play"%s}`, ver, wittymodule.API, more)
+	man := fmt.Sprintf(`{"id":"wittyplay","name":"WittyPlay","version":%q,"license":"Apache-2.0","repo":"wittywilla/WittyPlay","delivery":"helper","entry":"wittyplay-module","api":%d,"minServer":"0.9.5-alpha","maxServer":"0.9.x","status":"stable","summary":"Games.","group":"play"%s}`, ver, wittymodule.API, more)
 	manName := wittymodule.ManifestName("wittyplay", ver)
 	top := wittymodule.TopFolder("wittyplay", ver, "linux", "amd64")
 	inside := map[string][]byte{wittymodule.ManifestFile: []byte(man), "wittyplay-module": []byte("a program"),
-		wittymodule.IntegrationFile: []byte(`{"format":"wittymodule-integration","formatVersion":1,"module":"wittyplay"}`)}
+		wittymodule.IntegrationFile: []byte(`{"format":"wittymodule-integration","formatVersion":2,"module":"wittyplay","host":{"host":">=1"}}`)}
 	if ui != "" {
 		inside[wittymodule.SDUIFile] = []byte(ui)
 	}
@@ -272,10 +272,10 @@ func TestFileInArchive(t *testing.T) {
 // An API 5-and-later release carries integration.json; the catalogue sums it up, and refuses one that's
 // missing or that a server would refuse.
 func TestCatalogAddTakesIntegration(t *testing.T) {
-	const integ = `{"format":"wittymodule-integration","formatVersion":1,"module":"wittyplay","feature":"games",
+	const integ = `{"format":"wittymodule-integration","formatVersion":2,"module":"wittyplay","feature":"games","host":{"http":">=1","host":">=1"},
   "http":[{"path":"/games/{id}/play","methods":["POST"],"auth":"user","item":"id"}]}`
 	defer func() { extraInside = nil }()
-	api5 := `,"api":6`
+	api5 := `,"api":7`
 	cat := filepath.Join(t.TempDir(), "catalog.json")
 
 	extraInside = map[string]string{wittymodule.IntegrationFile: integ}

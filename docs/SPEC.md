@@ -1,7 +1,8 @@
 # The WittyMediaServer module specification
 
-**Specification 6.0, module API 6.** Written for WittyModule's `wittymodule` package and tool and for
-WittyMediaServer 0.9.0-alpha. A server takes module API 6 only, made for its own series; what API 5 added (`integration.json`,
+**Specification 7.0, module API 7.** Written for WittyModule's `wittymodule` package and tool and for
+WittyMediaServer 0.9.5-alpha. A server takes module API 7 only. The extension points and shared features
+API 7 adds are [EXTENSION-POINTS.md](EXTENSION-POINTS.md); what API 5 added (`integration.json`,
 routes, the host API, the web part's `register`, scan hooks, lifecycle) is WittyMediaServer's
 docs/MODULES-API5.md.
 
@@ -77,7 +78,8 @@ The module API, in short:
 | 3 | Notifications, services, permissions, pages, a helper's part in the browser; nothing of a module compiled into the server | No longer |
 | 4 | `sdui.json` in every installed module; `status` and `statusNote` | No longer |
 | 5 | `integration.json` in every installed module: its routes, web part, data, lifecycle and scan hooks; the host API | 0.8.x |
-| 6 | API 5 made for WittyMediaServer 0.9: the host API is always there, `status` is required, a web bundle reads `--bar-space` and `--sub-bar` (never `--topbar-h`), and `maxServer` is one series such as `0.9.x` | 0.9.0-alpha and later |
+| 6 | API 5 made for WittyMediaServer 0.9: the host API is always there, `status` is required, a web bundle reads `--bar-space` and `--sub-bar` (never `--topbar-h`), and `maxServer` is one series such as `0.9.x` | 0.9.0-alpha to 0.9.4-alpha |
+| 7 | Extension points (`extends`: menus, actions, player controls, jobs) and shared features (`provides`, `uses`); `integration.json` format 2 names a range for every host feature used ([EXTENSION-POINTS.md](EXTENSION-POINTS.md)) | 0.9.5-alpha and later |
 
 A server takes one API, and only a module made for its own series: there is no backwards
 compatibility, and no "made for an older server" ([section 24](#24-older-module-apis)).
@@ -853,7 +855,13 @@ For a catalogue: `wittymodule catalog-check [-pub key] catalog.json`, and in Wit
 
 ## 24. Older module APIs
 
-A server takes module API 6 only. A version built for API 1 to 5 is refused at install, even with an
+A server takes module API 7 only, from 0.9.5-alpha. A module moves from API 6 to 7 by building with
+WittyModule 0.6.1-alpha or newer and saying `"api": 7` and `"minServer": "0.9.5-alpha"`. Its `integration.json`
+says `"formatVersion": 2` and names a range in `host` for every host feature it uses. Anything it
+reached through a module-specific host call or another module's routes becomes an extension point or
+a shared feature ([EXTENSION-POINTS.md](EXTENSION-POINTS.md)).
+
+Before 0.9.5-alpha, a server took module API 6 only. A version built for API 1 to 5 is refused at install, even with an
 override, and an installed one is turned off (its data stays) with words saying it needs an update;
 `wittymodule check` refuses its manifest too. A module moves from API 5 to 6 by building with
 WittyModule 0.6.0 and saying `"api": 6`, `"minServer": "0.9.0-alpha"`, `"maxServer": "0.9.x"` and a
@@ -862,6 +870,19 @@ docs/MODULES-API5.md). A service drops any branch for a server with no host API 
 gone), and a web bundle uses `--bar-space` in place of `--topbar-h`.
 
 ## 25. Change log
+
+**7.0** (module API 7, WittyMediaServer 0.9.5-alpha)
+
+- Extension points in `integration.json` `extends`:
+  - `menus`: the account, Add and admin menus;
+  - `actions`: item and library actions;
+  - `playerControls`;
+  - `jobs`: background jobs the server's job runner schedules.
+- Shared features: `provides` (name, version, calls, web) and `uses` (name, range, optional), through the
+  host's registry and the host API's `/features`.
+- `integration.json` format 2. `host` names a range for every host feature used, with the new `ext` and
+  `features`.
+- `minServer` at least `0.9.5-alpha`. A server takes API 7 only.
 
 **6.0** (module API 6, WittyMediaServer 0.9.0-alpha)
 

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"github.com/wittywilla/wittymodule"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,9 @@ func webModule(t *testing.T, api int, ui string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	man := `{"id":"wittyx","name":"X","version":"0.1.0","repo":"wittywilla/WittyX","delivery":"web","entry":"index.js","api":` + string(rune('0'+api)) + `,"minServer":"0.9.0-alpha","maxServer":"0.9.x","status":"stable"}`
+	man := `{"id":"wittyx","name":"X","version":"0.1.0","repo":"wittywilla/WittyX","delivery":"web","entry":"index.js","api":` + string(rune('0'+api)) + `,"minServer":"0.9.5-alpha","maxServer":"0.9.x","status":"stable"}`
 	files := map[string]string{"module.json": man, "LICENSE": "l", "NOTICE": "n",
-		"integration.json": `{"format":"wittymodule-integration","formatVersion":1,"module":"wittyx"}`}
+		"integration.json": `{"format":"wittymodule-integration","formatVersion":2,"module":"wittyx","host":{"web":">=5"}}`}
 	if ui != "" {
 		files["sdui.json"] = ui
 	}
@@ -33,10 +34,10 @@ func webModule(t *testing.T, api int, ui string) string {
 const smallUI = `{"format":"wittymodule-sdui","formatVersion":1,"module":"wittyx","catalog":2,"theme":{"scope":"wittyx"}}`
 
 func TestCheckWantsSDUI(t *testing.T) {
-	if err := checkOne(webModule(t, 6, ""), ""); err == nil || !strings.Contains(err.Error(), "sdui.json") {
+	if err := checkOne(webModule(t, wittymodule.API, ""), ""); err == nil || !strings.Contains(err.Error(), "sdui.json") {
 		t.Errorf("without sdui.json: %v", err)
 	}
-	if err := checkOne(webModule(t, 6, smallUI), ""); err != nil {
+	if err := checkOne(webModule(t, wittymodule.API, smallUI), ""); err != nil {
 		t.Errorf("with sdui.json: %v", err)
 	}
 	if err := checkOne(webModule(t, 5, smallUI), ""); err == nil || !strings.Contains(err.Error(), "api 5") {
@@ -45,7 +46,7 @@ func TestCheckWantsSDUI(t *testing.T) {
 }
 
 func TestPackWebCarriesSDUI(t *testing.T) {
-	dir := webModule(t, 6, smallUI)
+	dir := webModule(t, wittymodule.API, smallUI)
 	built := t.TempDir()
 	_ = os.WriteFile(filepath.Join(built, "index.js"), []byte("export default 1"), 0o644)
 	out := t.TempDir()
@@ -67,7 +68,7 @@ func TestPackWebCarriesSDUI(t *testing.T) {
 
 func TestCheckRefusesSourcesOnAWebBundle(t *testing.T) {
 	ui := strings.Replace(smallUI, `"theme":{"scope":"wittyx"}`, `"theme":{"scope":"wittyx"},"sources":[{"type":"wittyx.picks","label":"Picks","yields":["game"],"cardStyle":"square","paged":false,"since":2}]`, 1)
-	if err := checkOne(webModule(t, 6, ui), ""); err == nil || !strings.Contains(err.Error(), "only a helper") {
+	if err := checkOne(webModule(t, wittymodule.API, ui), ""); err == nil || !strings.Contains(err.Error(), "only a helper") {
 		t.Errorf("a web bundle with sources: %v", err)
 	}
 }

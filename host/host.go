@@ -28,8 +28,9 @@ import (
 	"github.com/wittywilla/wittymodule/service"
 )
 
-// Version is the host API this package speaks.
-const Version = 1
+// Version is the host API this package speaks: 3 adds the shared features (/features) of module
+// API 7.
+const Version = 3
 
 // Base is where the host API's paths start.
 const Base = "/host/v1"
@@ -499,4 +500,43 @@ type Report struct {
 // Report tells the server.
 func (c *Client) Report(ctx context.Context, r Report) error {
 	return c.Do(ctx, On{}, "POST", "/report", r, nil)
+}
+
+// ---------------------------------------------------------------- shared features (module API 7)
+
+// FeatureInfo is a shared feature in use on this server: who offers it, at which version.
+type FeatureInfo struct {
+	Name    string   `json:"name"`
+	Version string   `json:"version"`
+	Module  string   `json:"module"`
+	Calls   []string `json:"calls,omitempty"`
+	Web     bool     `json:"web,omitempty"`
+}
+
+// ErrNoFeature is a feature nobody in use offers, or one at a version outside what this module's
+// integration.json uses.
+var ErrNoFeature = errors.New("no module in use offers that feature at a version this module uses")
+
+// Feature asks whether a feature this module uses is there, and at what version. An optional
+// feature that isn't is ErrNoFeature: the module goes on without it.
+func (c *Client) Feature(ctx context.Context, name string) (FeatureInfo, error) {
+	var f FeatureInfo
+	err := c.Do(ctx, On{}, "GET", "/features/"+url.PathEscape(name), nil, &f)
+	if IsNotFound(err) {
+		return f, ErrNoFeature
+	}
+	return f, err
+}
+
+// CallFeature calls a shared feature another module offers, for a person (on) or for no one,
+// with in as its JSON body and its JSON answer read into out. The server checks this module uses
+// the feature, that the version in use is in its range, and passes on the person, whose access
+// the offering module checks for itself.
+func (c *Client) CallFeature(ctx context.Context, on On, name, call string, in, out any) error {
+	err := c.Do(ctx, on, "POST", "/features/"+url.PathEscape(name)+"/"+url.PathEscape(call), in, out)
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusFailedDependency {
+		return fmt.Errorf("%w: %s", ErrNoFeature, e.Message)
+	}
+	return err
 }
