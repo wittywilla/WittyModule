@@ -40,9 +40,16 @@ import (
 // (status); a web bundle reads --bar-space and --sub-bar, never --topbar-h; and maxServer is a
 // series such as 0.9.x, never 0.x. A server takes API 6 only, and only a module made for its
 // own series: nothing built for an older server runs on it.
+//
+// API 7 opens the host to every module the same way (extend.go, docs/EXTENSION-POINTS.md):
+// named extension points (menus, item actions, player controls, background jobs, beside pages,
+// routes, settings and home rows) and a registry of shared features one module offers and others
+// use by name and version. integration.json is format 2 and names a range for every host feature
+// the module uses, so a module needs nothing from a server beyond those ranges and its
+// minServer. It broke the contract, so a server takes API 7 only, from FirstServer.
 const (
-	API    = 6
-	MinAPI = 6
+	API    = 7
+	MinAPI = 7
 )
 
 // SDUIFile is the name of a module's SDUI beside its manifest.
@@ -59,7 +66,7 @@ func (m *Manifest) NeedsSDUI() bool {
 }
 
 // FirstServer is the first server this API is for, and what a module's minServer starts from.
-const FirstServer = "0.9.0-alpha"
+const FirstServer = "0.9.5-alpha"
 
 // How a release of a plugin reaches the server.
 const (

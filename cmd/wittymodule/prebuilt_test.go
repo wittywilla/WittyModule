@@ -19,11 +19,11 @@ func TestPackPrebuiltLeavesOutWhatWasntBuilt(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"CMakeLists.txt":   "",
-		"module.json":      `{"id":"wittyother","name":"WittyOther","version":"1.2.3","repo":"someone/WittyOther","license":"GPL-3.0","delivery":"program","entry":"other-host","api":6,"minServer":"0.9.0-alpha","maxServer":"0.9.x","status":"stable"}`,
+		"module.json":      `{"id":"wittyother","name":"WittyOther","version":"1.2.3","repo":"someone/WittyOther","license":"GPL-3.0","delivery":"program","entry":"other-host","api":7,"minServer":"0.9.5-alpha","maxServer":"0.9.x","status":"stable"}`,
 		"LICENSE":          "license",
 		"NOTICE":           "notice",
 		"sdui.json":        `{"format":"wittymodule-sdui","formatVersion":1,"module":"wittyother","catalog":2,"theme":{"scope":"wittyother"}}`,
-		"integration.json": `{"format":"wittymodule-integration","formatVersion":1,"module":"wittyother"}`,
+		"integration.json": `{"format":"wittymodule-integration","formatVersion":2,"module":"wittyother"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)

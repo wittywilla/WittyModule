@@ -9,8 +9,8 @@ import (
 )
 
 const goodIntegration = `{
-  "format": "wittymodule-integration", "formatVersion": 1, "module": "wittyplay",
-  "host": {"http": ">=1 <2", "web": ">=5"},
+  "format": "wittymodule-integration", "formatVersion": 2, "module": "wittyplay",
+  "host": {"http": ">=1 <2", "web": ">=5", "host": ">=1"},
   "feature": "games",
   "http": [
     {"path": "/games/{id}/play", "methods": ["POST"], "auth": "user", "item": "id", "plays": true, "limits": {"body": "256KB", "time": "3m"}},
@@ -38,7 +38,7 @@ const goodIntegration = `{
 
 func playManifest() *Manifest {
 	return &Manifest{ID: "wittyplay", Name: "WittyPlay", Version: "0.5.0", Delivery: DeliveryHelper, WebEntry: "index.js",
-		API: 5, MinServer: "0.9.0-alpha", MaxServer: "0.9.x", Permissions: []string{PermissionData, PermissionNetwork}, DataFormat: 1, DataFrom: 1, Libraries: []string{"games"}}
+		API: 5, MinServer: "0.9.5-alpha", MaxServer: "0.9.x", Permissions: []string{PermissionData, PermissionNetwork}, DataFormat: 1, DataFrom: 1, Libraries: []string{"games"}}
 }
 
 func TestIntegrationGood(t *testing.T) {
@@ -56,7 +56,7 @@ func TestIntegrationGood(t *testing.T) {
 }
 
 func TestIntegrationStrict(t *testing.T) {
-	if _, err := ParseIntegration([]byte(`{"format":"wittymodule-integration","formatVersion":1,"module":"x","htttp":[]}`)); err == nil {
+	if _, err := ParseIntegration([]byte(`{"format":"wittymodule-integration","formatVersion":2,"module":"x","htttp":[]}`)); err == nil {
 		t.Fatal("a misspelt field was taken")
 	}
 	if _, err := ParseIntegration([]byte(`{} {}`)); err == nil {
