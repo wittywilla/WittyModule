@@ -8,10 +8,21 @@ use std::path::{Path, PathBuf};
 use witty_api::{Problem, host::*};
 
 /// A network path: two slashes or backslashes at the start (spaces before them don't matter, as the
-/// folder is read without them), which `\\?\UNC\` and `\\.\UNC\` start with too.
+/// folder is read without them), which `\\?\UNC\` and `\\.\UNC\` start with too. A drive of this
+/// computer written `\\?\C:\` or `\\.\C:\` is not one.
 pub fn is_network(path: &str) -> bool {
-    let mut c = path.trim().chars();
-    matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
+    let p = path.trim();
+    let mut c = p.chars();
+    if !matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\'))) {
+        return false;
+    }
+    // Windows writes a drive of this computer as \\?\C:\ (what canonicalize gives) or \\.\C:\:
+    // that one is local. After those prefixes, anything else (UNC\, pipe\, a device) is refused.
+    let mut rest = c.as_str().chars();
+    if let (Some('?' | '.'), Some('/' | '\\'), Some(d), Some(':')) = (rest.next(), rest.next(), rest.next(), rest.next()) {
+        return !(d.is_ascii_alphabetic() && matches!(rest.next(), None | Some('/' | '\\')));
+    }
+    true
 }
 
 /// Names nobody keeps media in, on any system: dot-files, `$` folders and what Windows keeps for itself.
@@ -363,11 +374,15 @@ mod tests {
             r"\\?\UNC\nas\share",
             "//?/UNC/nas/share",
             r"\\.\UNC\nas\share",
+            r"\\.\pipe\docker_engine",
+            r"\\?\Volume{0}\",
+            r"\\?\C:x",
+            r"\\?\1:\",
         ] {
             assert!(is_network(p), "{p:?} wasn't seen as another machine's");
             assert_eq!(folder_in(&q(p), &quiet()).unwrap_err().code, "WM4005", "{p:?}");
         }
-        for p in [r"C:\Music", "/srv/media", "D:", "/", "", "/a//b"] {
+        for p in [r"C:\Music", "/srv/media", "D:", "/", "", "/a//b", r"\\?\C:\Music", r"\\.\d:\", "//?/C:/Music", r"\\?\E:"] {
             assert!(!is_network(p), "{p:?} was taken for another machine's");
         }
     }
