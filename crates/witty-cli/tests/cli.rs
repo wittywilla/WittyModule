@@ -347,11 +347,21 @@ fn signing_a_made_package_adds_the_signature_and_nothing_else() {
     assert_eq!(witty(d.path(), &["verify", package.to_str().unwrap()]).0, 0);
 }
 
-/// Every file of a package with a digest of what is in it.
+/// Every file of a package with a digest of what is in it. Read with the zip crate, not an unzip
+/// program, which Windows doesn't have.
 fn names(package: &Path) -> Vec<String> {
-    let out = Command::new("unzip").arg("-lq").arg(package).output();
-    let out = String::from_utf8(out.unwrap().stdout).unwrap();
-    let mut all: Vec<String> = out.lines().filter_map(|l| l.split_whitespace().nth(3).map(str::to_owned)).collect();
+    use std::{hash::Hasher, io::Read};
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(package).unwrap()).unwrap();
+    let mut all: Vec<String> = (0..zip.len())
+        .map(|i| {
+            let mut f = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes).unwrap();
+            let mut h = std::hash::DefaultHasher::new();
+            h.write(&bytes);
+            format!("{}#{:016x}", f.name(), h.finish())
+        })
+        .collect();
     all.sort();
     all
 }

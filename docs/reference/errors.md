@@ -216,7 +216,7 @@ What to do: Make the call from a route marked x-witty-auth admin, so it carries 
 
 ## WM4005
 
-**A network path.** listFolder lists folders of the computer the server runs on. A path that starts with two slashes or backslashes, or with \\?\UNC\, is on the network, and the server doesn't reach out to those.
+**A network path.** listFolder lists folders of the computer the server runs on. A path that starts with two slashes or backslashes, or with \\?\UNC\, is on the network, and the server doesn't reach out to those. Windows' own way of writing a drive of this computer, \\?\C:\ or \\.\C:\, is not.
 
 What to do: Mount the share on the server's computer and give the path it has there.
 

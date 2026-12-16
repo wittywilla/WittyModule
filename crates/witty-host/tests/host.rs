@@ -480,8 +480,8 @@ async fn an_administrator_browses_the_folders_of_the_computer() {
     }
 
     // What isn't a folder, and what isn't there.
-    assert_eq!(ask(&h, admin, &browse(&format!("{at}/zed.txt"), false, 10, 0)).await.0, 400);
-    assert_eq!(ask(&h, admin, &browse(&format!("{at}/nowhere"), false, 10, 0)).await.1["code"], "WM4001");
+    assert_eq!(ask(&h, admin, &browse(root.join("zed.txt").to_str().unwrap(), false, 10, 0)).await.0, 400);
+    assert_eq!(ask(&h, admin, &browse(root.join("nowhere").to_str().unwrap(), false, 10, 0)).await.1["code"], "WM4001");
     assert_eq!(ask(&h, admin, &browse("relative/path", false, 10, 0)).await.0, 400);
 
     // Network paths.
