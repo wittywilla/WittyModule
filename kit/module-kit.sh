@@ -219,6 +219,7 @@ To take a version back, run the *withdraw* workflow from the *Actions* tab. It a
   # A program built with something other than Go keeps its own build, and packs what that made.
   [ -f "$dir/CMakeLists.txt" ] || render "$templates/release.yml" "$gen/release.yml"
   render "$templates/tag.yml" "$gen/tag.yml"
+  render "$templates/nightly.yml" "$gen/nightly.yml"
   case " $words " in
     *" signed "*) render "$templates/withdraw.yml" "$gen/withdraw.yml" ;;
     *) rm -f "$gen/withdraw.yml" ;;
