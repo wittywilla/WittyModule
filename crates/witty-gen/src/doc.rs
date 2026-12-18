@@ -170,6 +170,8 @@ pub struct Op {
     pub params: Vec<Param>,
     /// The body's schema.
     pub body: Option<String>,
+    /// The content types of a body that is bytes, not JSON (a file sent as it is). Empty for a JSON body or none.
+    pub upload: Vec<String>,
     /// The answer's schema.
     pub answer: Option<String>,
     /// The answer is bytes.
@@ -257,6 +259,9 @@ impl Doc {
             let at = format!("{} {}", op.method, op.path);
             if let Some(p) = op.params.iter().find(|p| !matches!(p.kind, Kind::String | Kind::Integer | Kind::Number | Kind::Boolean)) {
                 return Err(format!("{at}: parameter {:?}: a parameter is a string, a number or a boolean", p.name));
+            }
+            if !op.upload.is_empty() {
+                return Err(format!("{at}: a body that isn't JSON is only for the media server's own contract"));
             }
             if op.ext.contains_key("x-witty-raw") {
                 return Err(format!("{at}: x-witty-raw is only for the media server's own contract"));
@@ -367,7 +372,16 @@ fn operation(o: &Value, method: &str, path: &str, names: &BTreeSet<&str>) -> Res
         let r = named(content["application/json"]["schema"]["$ref"].as_str().unwrap_or_default());
         names.get(r).map(|n| (*n).to_owned()).ok_or(format!("{at}: its schema must be a $ref to one of components/schemas"))
     };
-    let body = o.get("requestBody").map(|b| json(&b["content"], "requestBody")).transpose()?;
+    // A body without application/json is bytes sent as they are: it names only the content types it takes.
+    let types: Vec<String> = keys(&o["requestBody"]["content"]);
+    let upload = if !types.is_empty() && !types.iter().any(|t| t == "application/json") { types } else { Vec::new() };
+    if let Some(bad) = upload.iter().find(|t| t.split_once('/').is_none_or(|(a, b)| a.is_empty() || b.is_empty() || t.contains([' ', ';']))) {
+        return Err(format!("requestBody: {bad:?} isn't a content type"));
+    }
+    let body = match o.get("requestBody") {
+        Some(b) if upload.is_empty() => Some(json(&b["content"], "requestBody")?),
+        _ => None,
+    };
     let (mut status, mut answer, mut stream) = (0, None, false);
     for (code, a) in o["responses"].as_object().ok_or("needs responses")? {
         if !code.starts_with('2') {
@@ -398,6 +412,7 @@ fn operation(o: &Value, method: &str, path: &str, names: &BTreeSet<&str>) -> Res
         since: text(o, "x-witty-since"),
         params,
         body,
+        upload,
         answer,
         stream,
         status,
@@ -488,6 +503,10 @@ mod tests {
         for (given, want) in [
             (good.replacen(r#""schema":{"type":"string"}"#, r##""schema":{"$ref":"#/components/schemas/A"}"##, 1), "a parameter is"),
             (good.replacen(r#""operationId""#, r#""x-witty-raw":true,"operationId""#, 1), "x-witty-raw"),
+            (
+                good.replacen(r#""operationId""#, r#""requestBody":{"required":true,"content":{"image/png":{}}},"operationId""#, 1),
+                "isn't JSON",
+            ),
         ] {
             Doc::load_contract(&given).unwrap();
             let e = Doc::load(&given).unwrap_err();
