@@ -201,8 +201,12 @@ pub const MAX_CLOSE_RESULT: usize = 64 * 1024;
 /// The most that `save` may carry: bytes, or text of this many bytes written out.
 pub const MAX_SAVE: usize = 64 * 1024 * 1024;
 
-/// The most one view may keep with `storage`, as JSON written out: its keys and values together.
-pub const MAX_STORAGE: usize = 64 * 1024;
+/// The most a module keeps with `storage` for one person, as JSON written out: its keys and values
+/// together, shared by every view of the module.
+pub const MAX_STORAGE: usize = 1024 * 1024;
+
+/// The most one value of `storage` may be, as JSON written out.
+pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
 
 /// The most JSON, written out, that the `params` of a `navigate` or `cast` may be.
 pub const MAX_NAVIGATE_PARAMS: usize = 4 * 1024;
@@ -220,15 +224,19 @@ pub fn is_binary_type(content_type: &str) -> bool {
     })
 }
 
-/// Whether a view's storage still fits after setting `key` to `value` (the key kept, or a new
-/// one), or why not. `kept` is what the view already has. The size is the JSON of every key and
-/// value together, written out, which is at most [`MAX_STORAGE`] bytes.
+/// Whether a module's storage for one person still fits after setting `key` to `value` (the key
+/// kept, or a new one), or why not. `kept` is what is already there. The value, written out, is at
+/// most [`MAX_STORAGE_VALUE`] bytes, and every key and value together at most [`MAX_STORAGE`].
 pub fn storage_fits(kept: &std::collections::BTreeMap<String, Value>, key: &str, value: &Value) -> Result<(), String> {
+    let one = serde_json::to_vec(value).map_or(usize::MAX, |b| b.len());
+    if one > MAX_STORAGE_VALUE {
+        return Err(format!("a value is at most {} KB, and this one is {one} bytes", MAX_STORAGE_VALUE / 1024));
+    }
     let mut all = kept.clone();
     all.insert(key.to_owned(), value.clone());
     let size = serde_json::to_vec(&all).map_or(usize::MAX, |b| b.len());
     if size > MAX_STORAGE {
-        Err(format!("a view keeps at most {} KB, and this would make it {} bytes", MAX_STORAGE / 1024, size))
+        Err(format!("a module keeps at most {} KB for each person, and this would make it {} bytes", MAX_STORAGE / 1024, size))
     } else {
         Ok(())
     }
@@ -634,6 +642,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{"item":"1"}}),
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{"item":"1","kind":"thumbnail","width":4096}}),
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{"item":"1","kind":"motion"}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"images","params":{"items":["1","2"],"kind":"thumbnail","width":300}}),
             json!({"jsonrpc":"2.0","id":4,"method":"close"}),
             json!({"jsonrpc":"2.0","id":6,"method":"socket","params":{"operationId":"live"}}),
             json!({"jsonrpc":"2.0","id":6,"method":"media","params":{"operationId":"clip"}}),
@@ -656,6 +665,9 @@ mod tests {
             json!({"jsonrpc":"2.0","id":2,"result":1,"error":{"code":1,"message":"both"}}),
             json!({"jsonrpc":"2.0","id":3,"method":"image"}),
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"images","params":{"items":[]}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"images","params":{"items":["1","1"]}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"images","params":{"items":["1"],"kind":"motion"}}),
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{"item":"a","kind":"primary"}}),
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{"item":"a","kind":"video"}}),
             json!({"jsonrpc":"2.0","id":3,"method":"image","params":{"item":"a","width":4097}}),
@@ -753,7 +765,7 @@ mod tests {
             call("storage.get", json!({"key":""})),
             call("storage.get", json!({"key":"k".repeat(129)})),
             call("storage.set", json!({"key":"k"})),
-            call("storage.set", json!({"key":"k","value":"x".repeat(MAX_STORAGE)})),
+            call("storage.set", json!({"key":"k","value":"x".repeat(MAX_STORAGE_VALUE)})),
             call("storage.keys", json!({"key":"k"})),
             call("settings.save", json!({})),
             call("settings.get", json!({"a":1})),
@@ -798,7 +810,7 @@ mod tests {
     #[test]
     fn the_hello_answer_says_what_the_view_runs_on() {
         let hello = |device: Value| {
-            let mut v = json!({"api":"7.0","module":"m","view":"v","person":{"id":1,"name":"A","admin":true},"theme":{"mode":"light","tokens":serde_json::from_str::<Value>(TOKENS).unwrap()},"locale":"en"});
+            let mut v = json!({"api":"7.0","module":"m","view":"v","person":{"id":"1","name":"A","admin":true},"theme":{"mode":"light","tokens":serde_json::from_str::<Value>(TOKENS).unwrap()},"locale":"en"});
             if !device.is_null() {
                 v["device"] = device;
             }
@@ -814,7 +826,7 @@ mod tests {
 
     #[test]
     fn the_theme_has_exactly_the_tokens_every_host_gives() {
-        let hello = |tokens: Value| json!({"api":"7.0","module":"m","view":"v","person":{"id":1,"name":"A","admin":true},"device":"desktop","theme":{"mode":"light","tokens":tokens},"locale":"en"});
+        let hello = |tokens: Value| json!({"api":"7.0","module":"m","view":"v","person":{"id":"1","name":"A","admin":true},"device":"desktop","theme":{"mode":"light","tokens":tokens},"locale":"en"});
         let fine: Value = serde_json::from_str(TOKENS).unwrap();
         assert_eq!(check_hello_result(&hello(fine.clone())), []);
         for k in fine.as_object().unwrap().keys() {
@@ -864,11 +876,15 @@ mod tests {
         assert_eq!(said, BINARY_TYPES);
 
         let mut kept = std::collections::BTreeMap::new();
-        assert!(storage_fits(&kept, "a", &json!("x".repeat(MAX_STORAGE - 8))).is_ok());
-        assert!(storage_fits(&kept, "a", &json!("x".repeat(MAX_STORAGE))).is_err());
-        kept.insert("a".to_owned(), json!("x".repeat(MAX_STORAGE - 100)));
-        assert!(storage_fits(&kept, "b", &json!("y".repeat(200))).is_err(), "all keys count");
-        assert!(storage_fits(&kept, "a", &json!("y".repeat(200))).is_ok(), "a key that is set again is replaced");
+        assert!(storage_fits(&kept, "a", &json!("x".repeat(MAX_STORAGE_VALUE - 2))).is_ok());
+        assert!(storage_fits(&kept, "a", &json!("x".repeat(MAX_STORAGE_VALUE))).is_err(), "one value is at most 64 KB");
+        for i in 0..15 {
+            kept.insert(format!("k{i}"), json!("x".repeat(MAX_STORAGE_VALUE - 100)));
+        }
+        assert!(storage_fits(&kept, "b", &json!("y".repeat(MAX_STORAGE_VALUE - 100))).is_ok());
+        kept.insert("b".to_owned(), json!("y".repeat(MAX_STORAGE_VALUE - 100)));
+        assert!(storage_fits(&kept, "c", &json!("z".repeat(2000))).is_err(), "all keys count, to 1 MiB");
+        assert!(storage_fits(&kept, "b", &json!("y".repeat(200))).is_ok(), "a key that is set again is replaced");
     }
 
     #[test]
@@ -1065,7 +1081,7 @@ mod tests {
     #[test]
     fn the_hello_answer_carries_what_opened_the_view() {
         let hello = |params: Value| {
-            let mut v = json!({"api":"7.0","module":"m","view":"v","person":{"id":2,"name":"Sam","profile":"Sam","admin":true},"device":"tv","theme":{"mode":"dark","tokens":{"surface":"#111","surfaceRaised":"#222","text":"#eee","textMuted":"#999","accent":"#38f","onAccent":"#fff","border":"#333","field":"#181818","danger":"#e55","focus":"#8cf","radius":8,"font":"system-ui, sans-serif"}},"locale":"en"});
+            let mut v = json!({"api":"7.0","module":"m","view":"v","person":{"id":"2","name":"Sam","profile":"Sam","admin":true},"device":"tv","theme":{"mode":"dark","tokens":{"surface":"#111","surfaceRaised":"#222","text":"#eee","textMuted":"#999","accent":"#38f","onAccent":"#fff","border":"#333","field":"#181818","danger":"#e55","focus":"#8cf","radius":8,"font":"system-ui, sans-serif"}},"locale":"en"});
             if !params.is_null() {
                 v["params"] = params;
             }

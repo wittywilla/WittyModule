@@ -73,6 +73,9 @@ function badParams(params) {
  * Connects to the host. It fails after `timeout` milliseconds, which is what happens when the page
  * isn't in a host's frame.
  */
+/** The keys a view hands back to the app when it doesn't use them. */
+const HANDED_BACK = new Set(['Escape', 'GoBack', 'BrowserBack', 'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious', 'MediaRewind', 'MediaFastForward'])
+
 export async function connect({ timeout = 10000 } = {}) {
   const port = await new Promise((resolve, reject) => {
     const late = setTimeout(() => {
@@ -127,6 +130,13 @@ export async function connect({ timeout = 10000 } = {}) {
 
   const hello = await ask('hello')
   applyTokens(hello.theme?.tokens)
+  // A key the view didn't use goes back to the app: Escape and Back are the app's Back, and the
+  // media keys its player's. The view keeps a key by calling preventDefault on its keydown; this
+  // looks after every handler of the page has had it.
+  addEventListener('keydown', (e) => {
+    if (!HANDED_BACK.has(e.key) || e.repeat) return
+    setTimeout(() => e.defaultPrevented || ask('key', { key: e.key }).catch(() => {}), 0)
+  })
   return {
     /**
      * Who is looking (`person`: `{ id, name, profile?, admin }`), in which language and theme, and
@@ -238,6 +248,17 @@ export async function connect({ timeout = 10000 } = {}) {
      */
     image: (item, { kind, width } = {}) =>
       ask('image', { item, ...(kind && { kind }), ...(width !== undefined && { width: Math.min(4096, Math.max(1, Math.round(width))) }) }),
+    /**
+     * The addresses of many items' pictures at once, for a grid: one call for a screenful of
+     * tiles, at most 200 items. Each entry is `{ item, url }`, or `{ item, error: { code, message } }`
+     * for an item that can't be shown; one item's error doesn't fail the rest. `kind` and `width`
+     * are as for `image`, without motion.
+     * @param {string[]} items
+     * @param {{ kind?: 'poster' | 'backdrop' | 'logo' | 'thumbnail', width?: number }} [opts]
+     * @returns {Promise<{ images: Array<{ item: string, url?: string, error?: { code: string, message: string } }> }>}
+     */
+    images: (items, { kind, width } = {}) =>
+      ask('images', { items: [...new Set(items)].slice(0, 200), ...(kind && { kind }), ...(width !== undefined && { width: Math.min(4096, Math.max(1, Math.round(width))) }) }),
     /**
      * Opens the host's own chooser for a picture, where the person searches, uploads or chooses
      * none. Answers `{ ref }` for a logo of the host, `{ none: true }` when they chose none, or

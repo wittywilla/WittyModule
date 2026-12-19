@@ -454,7 +454,7 @@ function bridge(f, name) {
   const does = {
     hello: async () => {
       const p = state.people.find((p) => p.id === person)
-      const hello = { api: '7.0', module: state.manifest.id, view: name, person: { id: person, name: p?.name ?? '', ...(p?.profile && { profile: p.profile }), admin: !!p?.admin }, device, platform: PLATFORM[frame], theme: look, locale: navigator.language }
+      const hello = { api: '7.0', module: state.manifest.id, view: name, person: { id: String(person), name: p?.name ?? '', ...(p?.profile && { profile: p.profile }), admin: !!p?.admin }, device, platform: PLATFORM[frame], theme: look, locale: navigator.language }
       if (reading[name]) {
         try {
           hello.params = await ask('POST', '/api/reader/open', { person, view: name, item: reading[name] })
@@ -499,6 +499,7 @@ function bridge(f, name) {
     },
     theme: () => look,
     notify: (p) => toast(String(p.text)),
+    key: (p) => (toast(`The view handed back ${p.key}`), {}),
     navigate: (p) => {
       const why = needOne(p, 'view', 'page') ?? badParams(p.params)
       if (why) throw new Failed(`A host refuses this: ${why}`)
@@ -519,10 +520,10 @@ function bridge(f, name) {
       toast(device ? `It casts to ${device.name}` : 'The device picker was closed')
       return device ? { device } : { cancelled: true }
     },
-    'storage.get': (p) => ask('POST', '/api/view/storage', { person, view: name, op: 'get', key: p.key }),
-    'storage.set': (p) => ask('POST', '/api/view/storage', { person, view: name, op: 'set', key: p.key, value: p.value }),
-    'storage.remove': (p) => ask('POST', '/api/view/storage', { person, view: name, op: 'remove', key: p.key }),
-    'storage.keys': () => ask('POST', '/api/view/storage', { person, view: name, op: 'keys' }),
+    'storage.get': (p) => ask('POST', '/api/view/storage', { person, op: 'get', key: p.key }),
+    'storage.set': (p) => ask('POST', '/api/view/storage', { person, op: 'set', key: p.key, value: p.value }),
+    'storage.remove': (p) => ask('POST', '/api/view/storage', { person, op: 'remove', key: p.key }),
+    'storage.keys': () => ask('POST', '/api/view/storage', { person, op: 'keys' }),
     'settings.get': () => ask('POST', '/api/view/settings', { person }),
     'settings.save': async (p) => {
       const a = await ask('POST', '/api/view/settings', { person, values: p.values })
@@ -530,6 +531,16 @@ function bridge(f, name) {
       return a
     },
     image: (p) => ask('POST', '/api/image', { person, item: p.item, kind: p.kind, width: p.width }),
+    images: async (p) => ({
+      images: await Promise.all(
+        p.items.map((item) =>
+          ask('POST', '/api/image', { person, item, kind: p.kind, width: p.width }).then(
+            ({ url }) => ({ item, url }),
+            (e) => ({ item, error: { code: e.problem?.code ?? 'WM4001', message: e.message } }),
+          ),
+        ),
+      ),
+    }),
     pickImage: (p) => {
       // The same limits as witty-schemas' pickImageParams, which a host checks too.
       if (p.kind !== 'logo') throw new Failed('A host chooses only logos for now: kind is "logo"')
@@ -665,7 +676,7 @@ function testing() {
     }) }, 'Run the tests'),
     tests && el('table', {}, el('tbody', {}, tests.tests.map((t) =>
       el('tr', {},
-        el('td', { className: { passed: 'good', failed: 'bad', skipped: 'quiet' }[t.outcome] }, t.outcome),
+        el('td', { className: { passed: 'good', failed: 'bad', warned: 'warn', skipped: 'quiet' }[t.outcome] }, t.outcome),
         el('td', {}, t.title, (t.found ?? []).map((f) => el('div', { className: 'quiet' }, f))),
         el('td', { className: 'quiet' }, `${t.ms} ms`))))),
     tests?.used && Object.entries(tests.used).map(([name, u]) =>
