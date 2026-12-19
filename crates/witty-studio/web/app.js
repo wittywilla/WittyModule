@@ -23,7 +23,7 @@ let tab = 'overview'
 let entries = []
 let tests = null
 let draft = null
-let person = 1
+let person = '1'
 
 class Failed extends Error {}
 
@@ -210,9 +210,9 @@ function manifest() {
 const json = (v) => el('pre', { tabIndex: 0 }, typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 
 function who() {
-  return el('label', {}, 'As', el('select', { onchange: (e) => (person = Number(e.target.value)) },
+  return el('label', {}, 'As', el('select', { onchange: (e) => (person = e.target.value) },
     state.people.map((p) => el('option', { value: p.id, selected: p.id === person }, p.name)),
-    el('option', { value: 0, selected: person === 0 }, 'Nobody')))
+    el('option', { value: '', selected: person === '' }, 'Nobody')))
 }
 
 function tryIt() {
@@ -285,9 +285,9 @@ function settings() {
 }
 
 function yourSettings() {
-  const pick = el('label', {}, 'As', el('select', { onchange: (e) => { person = Number(e.target.value); draw() } },
+  const pick = el('label', {}, 'As', el('select', { onchange: (e) => { person = e.target.value; draw() } },
     state.people.map((p) => el('option', { value: p.id, selected: p.id === person }, p.name)),
-    el('option', { value: 0, selected: person === 0 }, 'Nobody')))
+    el('option', { value: '', selected: person === '' }, 'Nobody')))
   const mine = state.personSettings[person]
   if (!mine) return [pick, el('p', { className: 'quiet' }, 'Nobody has settings of their own: choose a person.')]
   const text = el('textarea', { rows: 5, value: JSON.stringify(mine, null, 2) })
@@ -519,10 +519,10 @@ function bridge(f, name) {
       toast(device ? `It casts to ${device.name}` : 'The device picker was closed')
       return device ? { device } : { cancelled: true }
     },
-    'storage.get': (p) => ask('POST', '/api/view/storage', { person, view: name, op: 'get', key: p.key }),
-    'storage.set': (p) => ask('POST', '/api/view/storage', { person, view: name, op: 'set', key: p.key, value: p.value }),
-    'storage.remove': (p) => ask('POST', '/api/view/storage', { person, view: name, op: 'remove', key: p.key }),
-    'storage.keys': () => ask('POST', '/api/view/storage', { person, view: name, op: 'keys' }),
+    'storage.get': (p) => ask('POST', '/api/view/storage', { person, op: 'get', key: p.key }),
+    'storage.set': (p) => ask('POST', '/api/view/storage', { person, op: 'set', key: p.key, value: p.value }),
+    'storage.remove': (p) => ask('POST', '/api/view/storage', { person, op: 'remove', key: p.key }),
+    'storage.keys': () => ask('POST', '/api/view/storage', { person, op: 'keys' }),
     'settings.get': () => ask('POST', '/api/view/settings', { person }),
     'settings.save': async (p) => {
       const a = await ask('POST', '/api/view/settings', { person, values: p.values })
@@ -665,7 +665,7 @@ function testing() {
     }) }, 'Run the tests'),
     tests && el('table', {}, el('tbody', {}, tests.tests.map((t) =>
       el('tr', {},
-        el('td', { className: { passed: 'good', failed: 'bad', skipped: 'quiet' }[t.outcome] }, t.outcome),
+        el('td', { className: { passed: 'good', failed: 'bad', warned: 'warn', skipped: 'quiet' }[t.outcome] }, t.outcome),
         el('td', {}, t.title, (t.found ?? []).map((f) => el('div', { className: 'quiet' }, f))),
         el('td', { className: 'quiet' }, `${t.ms} ms`))))),
     tests?.used && Object.entries(tests.used).map(([name, u]) =>
