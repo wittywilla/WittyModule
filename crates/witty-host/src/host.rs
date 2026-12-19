@@ -1,0 +1,1473 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 WittyWilla and contributors
+
+//! The Host API, from made-up people and items.
+
+use crate::{Kind, Options, Weak, failed, held::Held, made, people, transcode};
+use axum::{
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use witty_api::{
+    Problem,
+    host::*,
+    module::{self, Person},
+};
+use witty_hostkit::token::{self, Claims};
+
+/// Everything the host keeps. What is serialised is kept between runs.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub settings: BTreeMap<String, Value>,
+    /// What each person has set for themselves, by the person's id: only what they changed.
+    pub mine: BTreeMap<i64, BTreeMap<String, Value>>,
+    pub secrets: BTreeMap<String, String>,
+    pub store: BTreeMap<String, (i64, Value)>,
+    /// What modules recorded of how far each person got in each item (putHistory), by person and item.
+    pub history: BTreeMap<i64, BTreeMap<String, Recorded>>,
+    #[serde(skip)]
+    pub people: Vec<Person>,
+    #[serde(skip)]
+    items: Vec<Item>,
+    /// The server's own folders: where it keeps what the module has, and the module's package.
+    #[serde(skip)]
+    pub own: Vec<PathBuf>,
+    /// The disc detail a test gave to items, by item id.
+    #[serde(skip)]
+    discs: BTreeMap<String, ItemDisc>,
+    /// The files the host sent to the module's scanIdentify, newest last.
+    #[serde(skip)]
+    sent: Vec<Sent>,
+    /// The files a test put beside the sent ones ([`WittyHost::scan_folder_file`](crate::WittyHost::scan_folder_file)).
+    #[serde(skip)]
+    beside: Vec<Sent>,
+    /// How far a test moved the clock on ([`WittyHost::advance`](crate::WittyHost::advance)).
+    #[serde(skip)]
+    skew: Duration,
+    /// The bytes of files a test gave, by item id and the file's path.
+    #[serde(skip)]
+    given: BTreeMap<(String, String), Vec<u8>>,
+    #[serde(skip)]
+    libraries: Vec<Library>,
+    /// The libraries the module holds, with their items.
+    pub held: Vec<Held>,
+    /// Counts the ids the host gives to what the module makes.
+    pub next_id: u64,
+    /// Counts the ids the host gives to pictures a module sets, from 5000.
+    pub next_picture: u64,
+    /// The module's audit rows, oldest first.
+    pub audit: Vec<AuditRow>,
+    /// The transcode sessions that are running.
+    #[serde(skip)]
+    pub streams: BTreeMap<String, transcode::Stream>,
+    /// The play sessions that are running.
+    #[serde(skip)]
+    pub plays: BTreeMap<String, Play>,
+    /// The screen time each person has used, in seconds.
+    #[serde(skip)]
+    pub screen: BTreeMap<i64, f64>,
+    /// The people who are signed out.
+    #[serde(skip)]
+    pub signed_out: std::collections::BTreeSet<i64>,
+    /// Who may see statistics, and how many readings have been given.
+    #[serde(skip)]
+    pub stats: crate::stats::Stats,
+    #[serde(skip)]
+    pub(crate) file: Option<PathBuf>,
+    #[serde(skip)]
+    pub schema: Option<Value>,
+    /// Recordings going on, by session, with the feature route each reads, if it does.
+    #[serde(skip)]
+    pub recordings: BTreeMap<String, Option<transcode::FeatureRead>>,
+    /// The items the module's scan hook identified.
+    #[serde(skip)]
+    pub identified: std::collections::BTreeSet<String>,
+    /// The items the module's scan hook described.
+    #[serde(skip)]
+    pub described: std::collections::BTreeSet<String>,
+    /// The routes items play with, by item, as the module set them (setPlayRoute).
+    pub play_routes: BTreeMap<String, SetRoute>,
+    /// The times the module asked to be started at (putWake), by key. Kept, so a wake that comes
+    /// due while the host is off fires when it starts.
+    pub wakes: BTreeMap<String, Wake>,
+    /// What the module's processes show on the Tasks page (putActivity), by key.
+    #[serde(skip)]
+    pub activities: BTreeMap<String, Activity>,
+    /// How many play sessions are active on the server, as a test says ([`Options::playing`],
+    /// [`WittyHost::set_playing`](crate::WittyHost::set_playing)). The host doesn't add up its own
+    /// `plays` or `streams`: those are single sessions a test starts to try the module's calls,
+    /// not the busyness of a server.
+    #[serde(skip)]
+    pub playing: u32,
+}
+
+/// How long after scanIdentify sent a file the module may read it: ten minutes.
+pub const SCAN_READ_FOR: Duration = Duration::from_secs(600);
+
+/// The most readScanFile gives in one call: 1 MiB.
+pub const SCAN_READ_MOST: usize = 1 << 20;
+
+/// A file the host sent to the module's scanIdentify.
+#[derive(Debug)]
+pub struct Sent {
+    library: String,
+    path: String,
+    at: Instant,
+    bytes: Vec<u8>,
+}
+
+/// The most wakes a module may have.
+pub const MOST_WAKES: usize = 64;
+
+/// The most activities a module may show at once.
+pub const MOST_ACTIVITIES: usize = 16;
+
+/// How far ahead a wake may be, in seconds: 366 days.
+pub const FURTHEST_WAKE: i64 = 366 * 86_400;
+
+/// A time the module asked to be started at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wake {
+    /// When, in seconds since 1970.
+    pub at: i64,
+    /// The process to start; empty is the module's main one.
+    pub process: String,
+}
+
+/// Something a module's process shows on the host's Tasks page as running.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    /// Its name, which the module chose.
+    pub key: String,
+    /// The process that set it. It goes when that process stops.
+    pub process: String,
+    /// What is going on.
+    pub title: String,
+    /// How far it has got, 0 to 1, when that is known.
+    pub progress: Option<f64>,
+    /// A line more.
+    pub detail: Option<String>,
+}
+
+/// Checks a key of a wake or an activity: 1 to 64 characters of a-z, 0-9 and -.
+fn key_fits(key: &str) -> Result<(), Problem> {
+    let fine = (1..=64).contains(&key.len()) && key.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    if fine { Ok(()) } else { Err(Problem::mismatch("key is 1 to 64 characters of a-z, 0-9 and -")) }
+}
+
+fn too_many(code: &str, title: &str, what: &str, most: usize) -> Problem {
+    Problem::new(409, code, title, format!("the module may have at most {most} {what}")).fix("Remove one first.")
+}
+
+/// What a module recorded of a person's progress in an item: a part that is left out is as it was.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Recorded {
+    pub position: Option<f64>,
+    pub done: Option<bool>,
+}
+
+/// The made-up people as a module sees them: with the module's own parental features that are
+/// off for each, as the qualified ids `<module id>.<id>`.
+fn module_people(m: &witty_manifest::Manifest) -> Vec<Person> {
+    let declared: Vec<String> = m.declares.parental.iter().map(|n| format!("{}.{}", m.id, n.id)).collect();
+    let mut all: Vec<Person> = people().into();
+    for p in &mut all {
+        p.limits = declared.iter().enumerate().filter(|(i, _)| made::parental_off(p.id, *i)).map(|(_, id)| id.clone()).collect();
+        p.limited |= !p.limits.is_empty();
+    }
+    all
+}
+
+/// The bytes of the one made-up file every item has.
+fn sample() -> Vec<u8> {
+    (0..=255).cycle().take(64 << 10).collect()
+}
+
+/// A play session that is running.
+#[derive(Debug, Clone)]
+pub struct Play {
+    /// Who plays.
+    pub person: i64,
+    /// Where they are.
+    pub position: Option<f64>,
+    /// Whether it is paused.
+    pub paused: bool,
+}
+
+impl State {
+    pub fn load(o: &Options) -> Result<Self, Problem> {
+        let file = o.keep.as_ref().map(|k| k.join("host.json"));
+        let mut s: Self = match file.as_ref().map(std::fs::read) {
+            Some(Ok(b)) => serde_json::from_slice(&b).map_err(|e| failed("host.json", e))?,
+            _ => Self::default(),
+        };
+        (s.file, s.people, s.items, s.libraries) = (file, module_people(&o.manifest), made::items(), made::libraries());
+        for f in &o.item_files {
+            s.give(f);
+        }
+        s.restore_pictures();
+        s.discs = o.discs.iter().cloned().collect();
+        s.playing = o.playing;
+        s.identified = o.identified.iter().cloned().collect();
+        s.described = o.described.iter().cloned().collect();
+        for (item, by, route) in &o.routes_by {
+            s.play_routes.insert(item.clone(), SetRoute { route: route.clone(), by: by.clone() });
+        }
+        if !o.manifest.settings.is_empty() {
+            let text = std::fs::read_to_string(o.dir.join(&o.manifest.settings)).map_err(|e| failed(&o.manifest.settings, e))?;
+            let schema: Value = serde_json::from_str(&text).map_err(|e| failed(&o.manifest.settings, e))?;
+            let mine = witty_schemas::person_settings(&schema);
+            for (k, v) in schema["properties"].as_object().into_iter().flatten().filter(|(k, _)| !mine.contains(k)) {
+                if let Some(d) = v.get("default") {
+                    s.settings.entry(k.clone()).or_insert_with(|| d.clone());
+                }
+            }
+            s.schema = Some(schema);
+        }
+        Ok(s)
+    }
+
+    /// Adds an item with the files a test gave, or gives an item that is there those files.
+    fn give(&mut self, f: &crate::ItemFiles) {
+        let files = f.files.iter().enumerate().map(|(i, (path, bytes))| ItemFile {
+            index: i as i64,
+            name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            path: path.clone(),
+            size: bytes.len() as i64,
+            mime: Some("application/octet-stream".into()),
+        });
+        let files: Vec<ItemFile> = files.collect();
+        self.given.retain(|(id, _), _| *id != f.id);
+        self.given.extend(f.files.iter().map(|(p, b)| ((f.id.clone(), p.clone()), b.clone())));
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == f.id) {
+            i.files = files;
+            return;
+        }
+        if !self.libraries.iter().any(|l| l.id == f.library) {
+            self.libraries.push(Library { id: f.library.clone(), name: f.library.clone(), kind: f.kind.clone() });
+        }
+        self.items.push(Item {
+            id: f.id.clone(),
+            library: f.library.clone(),
+            kind: f.kind.clone(),
+            title: f.title.clone(),
+            files,
+            ..Default::default()
+        });
+    }
+
+    /// What is known about an item: the made-up detail, with the disc a test gave it.
+    pub fn detail(&self, item: &Item) -> ItemDetail {
+        let mut d = made::detail(item);
+        if let Some(disc) = self.discs.get(&item.id) {
+            d.disc = Some(disc.clone());
+        }
+        d
+    }
+
+    /// What a file of an item holds: what a test gave it, or the made-up bytes every file has.
+    pub fn file_bytes(&self, item: &str, path: &str) -> Vec<u8> {
+        self.given.get(&(item.to_owned(), path.to_owned())).cloned().unwrap_or_else(sample)
+    }
+
+    /// The time the host goes by for how long ago a file was sent: the real time, and what a test added.
+    pub fn now(&self) -> Instant {
+        Instant::now() + self.skew
+    }
+
+    /// Moves the clock on.
+    pub fn advance(&mut self, by: Duration) {
+        self.skew += by;
+    }
+
+    /// Records a file the host sends to scanIdentify: the module may read it for ten minutes.
+    pub fn send_scan_file(&mut self, library: &str, path: &str, bytes: Vec<u8>) {
+        let now = self.now();
+        self.sent.retain(|f| now.saturating_duration_since(f.at) <= SCAN_READ_FOR && !(f.library == library && f.path == path));
+        self.sent.push(Sent { library: library.into(), path: path.into(), at: now, bytes });
+    }
+
+    /// Registers a file that sits in a library without being sent to scanIdentify, such as the data
+    /// file a sheet names. A module may read it as a sibling of a file that was sent.
+    pub fn add_scan_folder_file(&mut self, library: &str, path: &str, bytes: Vec<u8>) {
+        self.beside.retain(|f| !(f.library == library && f.path == path));
+        self.beside.push(Sent { library: library.into(), path: path.into(), at: self.now(), bytes });
+    }
+
+    /// The bytes of a file a module may read: a file of a library that was sent to scanIdentify within
+    /// [`SCAN_READ_FOR`], or a file directly in the same folder as such a file, found by its name. The
+    /// path is compared as text against what was sent, never looked up on a disk, and a name with a
+    /// folder, `..`, `.` or `\\` in it is never a sibling.
+    pub fn scan_file(&self, library: &str, path: &str) -> Option<&[u8]> {
+        let now = self.now();
+        let fresh = |f: &&Sent| f.library == library && now.saturating_duration_since(f.at) <= SCAN_READ_FOR;
+        if let Some(f) = self.sent.iter().rev().filter(fresh).find(|f| f.path == path) {
+            return Some(&f.bytes);
+        }
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let plain = |t: &str| !t.is_empty() && t != "." && t != ".." && !t.contains('\\');
+        if !plain(name) || !(folder.is_empty() || folder.split('/').all(plain)) {
+            return None;
+        }
+        fn split(p: &str) -> (&str, &str) {
+            p.rsplit_once('/').unwrap_or(("", p))
+        }
+        let beside = |p: &str| split(p).0 == folder;
+        if !self.sent.iter().filter(fresh).any(|f| beside(&f.path)) {
+            return None;
+        }
+        let here: Vec<&Sent> = self.beside.iter().filter(|f| f.library == library && beside(&f.path)).collect();
+        if let Some(f) = here.iter().find(|f| f.path == path) {
+            return Some(&f.bytes);
+        }
+        // A sheet made on another system may name FILM.BIN for film.bin: the one file whose name
+        // differs only in ASCII case, and none when two do.
+        let mut like = here.iter().filter(|f| split(&f.path).1.eq_ignore_ascii_case(name));
+        match (like.next(), like.next()) {
+            (Some(f), None) => Some(&f.bytes),
+            _ => None,
+        }
+    }
+
+    /// Writes what is kept, in one step, so a crash leaves the old file or the new one.
+    pub fn save(&self) -> Result<(), Problem> {
+        let Some(f) = &self.file else { return Ok(()) };
+        let new = f.with_extension("new");
+        let b = serde_json::to_vec_pretty(self).map_err(|e| failed("host.json", e))?;
+        std::fs::write(&new, b).and_then(|()| std::fs::rename(&new, f)).map_err(|e| failed("host.json", e))
+    }
+
+    /// The names of the properties each person sets for themselves.
+    pub fn person_names(&self) -> Vec<String> {
+        self.schema.as_ref().map(witty_schemas::person_settings).unwrap_or_default()
+    }
+
+    /// The defaults of the properties each person sets for themselves.
+    fn person_defaults(&self) -> BTreeMap<String, Value> {
+        let Some(schema) = &self.schema else { return BTreeMap::new() };
+        let mine = witty_schemas::person_settings(schema);
+        let all = schema["properties"].as_object().into_iter().flatten();
+        all.filter(|(k, _)| mine.contains(k)).filter_map(|(k, v)| Some((k.clone(), v.get("default")?.clone()))).collect()
+    }
+
+    /// The server's settings, and the defaults of what each person sets, so a job that acts for
+    /// nobody reads something.
+    pub fn values(&self) -> BTreeMap<String, Value> {
+        let mut all = self.person_defaults();
+        all.extend(self.settings.clone());
+        all
+    }
+
+    /// What a person has: the defaults, and what they set.
+    pub fn person_values(&self, person: i64) -> BTreeMap<String, Value> {
+        let mut all = self.person_defaults();
+        all.extend(self.mine.get(&person).cloned().unwrap_or_default());
+        all
+    }
+
+    /// The made-up libraries.
+    pub fn made_libraries(&self) -> &[Library] {
+        &self.libraries
+    }
+
+    /// The made-up items.
+    pub fn made_items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Takes a library and its items away, and gives its kind.
+    pub fn remove_library(&mut self, id: &str) -> Result<String, Problem> {
+        if let Some(at) = self.held.iter().position(|h| h.library.id == id) {
+            return Ok(self.held.remove(at).library.kind);
+        }
+        let at = self.libraries.iter().position(|l| l.id == id).ok_or_else(|| missing("library", id))?;
+        self.items.retain(|i| i.library != id);
+        Ok(self.libraries.remove(at).kind)
+    }
+
+    /// An item of the test library, if there is one.
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.all_items().find(|i| i.id == id)
+    }
+
+    fn item_for_change(&mut self, id: &str) -> Option<&mut Item> {
+        let held = self.held.iter_mut().flat_map(|h| h.items.iter_mut()).map(|i| &mut i.item);
+        self.items.iter_mut().chain(held).find(|i| i.id == id)
+    }
+
+    /// Sets or clears the route an item plays with, for a module, as a server does:
+    ///
+    /// - on an item of a library it holds, or one its scan hook identified, always;
+    /// - on one its scan hook described, only while no other module's route is there;
+    /// - and only a route of its own player, `/play/<kind>/<module>/…`.
+    pub fn set_play_route(&mut self, module: &str, id: &str, route: &str) -> Result<(), Problem> {
+        let owns = self.identified.contains(id) || self.held.iter().any(|h| h.items.iter().any(|i| i.item.id == id));
+        if !owns && !self.described.contains(id) {
+            return Err(if self.item(id).is_some() {
+                Problem::new(
+                    403,
+                    "WM4009",
+                    "The module doesn't hold it",
+                    format!("the item {id:?} isn't in a library this module holds, nor one its scan identified or described"),
+                )
+            } else {
+                missing("item", id)
+            });
+        }
+        if !owns && let Some(other) = self.play_routes.get(id).filter(|r| r.by != module) {
+            return Err(Problem::new(
+                403,
+                "WM4009",
+                "The module doesn't hold it",
+                format!(
+                    "the item {id:?} plays with the route {} set, which only it or the module that holds the item may change",
+                    other.by
+                ),
+            ));
+        }
+        if route.is_empty() {
+            self.play_routes.remove(id);
+        } else {
+            play_route_fits(module, route).map_err(Problem::mismatch)?;
+            self.play_routes.insert(id.into(), SetRoute { route: route.into(), by: module.into() });
+        }
+        self.save()
+    }
+
+    /// What a person has watched of an item: what is made up, with what a module recorded over it.
+    pub fn watched(&self, person: i64, item: &str) -> ItemWatched {
+        let mut w = made::watched(person, item);
+        if let Some(r) = self.history.get(&person).and_then(|h| h.get(item)) {
+            w.position = r.position.or(w.position);
+            w.done = r.done.unwrap_or(w.done);
+            w.at = Some(jiff::Timestamp::now());
+        }
+        w
+    }
+
+    /// Records how far a person got in an item. An unknown item or person is 404.
+    pub fn put_history(&mut self, item: &str, b: &HistoryPut) -> Result<(), Problem> {
+        if self.item(item).is_none() {
+            return Err(missing("item", item));
+        }
+        if !self.people.iter().any(|p| p.id == b.person) {
+            return Err(missing("person", &b.person.to_string()));
+        }
+        if b.position.is_none() && b.done.is_none() {
+            return Err(Problem::mismatch("history needs a position, done, or both"));
+        }
+        if b.position.is_some_and(|p| !p.is_finite() || p < 0.0) {
+            return Err(Problem::mismatch("position is seconds, 0 or more"));
+        }
+        let r = self.history.entry(b.person).or_default().entry(item.to_owned()).or_default();
+        r.position = b.position.or(r.position);
+        r.done = b.done.or(r.done);
+        self.save()
+    }
+
+    /// An item as asked for: with its detail, and what a person has watched of it.
+    pub fn shown(&self, item: &Item, detail: bool, watched_by: &[i64]) -> Item {
+        let mut i = item.clone();
+        i.play_route = self.play_routes.get(&item.id).map(|r| r.route.clone());
+        if detail {
+            i.detail = Some(self.detail(item));
+        }
+        i.watched = watched_by.iter().map(|p| self.watched(*p, &item.id)).collect();
+        i
+    }
+
+    /// Ends the sessions nobody has asked for lately, as of a moment. Gives how many ended.
+    pub fn end_idle(&mut self, now: Instant) -> usize {
+        let before = self.streams.len();
+        self.streams.retain(|_, s| now.saturating_duration_since(s.last) < transcode::IDLE);
+        before - self.streams.len()
+    }
+
+    pub fn set_settings(&mut self, changed: BTreeMap<String, Value>) -> Result<(), Problem> {
+        let mut all = self.settings.clone();
+        all.extend(changed.clone());
+        if let Some(s) = &self.schema {
+            let mine = witty_schemas::person_settings(s);
+            if let Some(k) = changed.keys().find(|k| mine.contains(k)) {
+                return Err(Problem::mismatch(format!("{k} is a setting each person sets for themselves, not the server's")));
+            }
+            let v = witty_schemas::compile(&witty_schemas::split_settings(s).0).map_err(Problem::mismatch)?;
+            let wrong = witty_schemas::mismatches(&v, &json!(all));
+            if let Some(m) = wrong.first() {
+                return Err(Problem::mismatch(format!("{}: {}", m.pointer, m.message)));
+            }
+            self.check_write_folders(s, &changed)?;
+        } else if let Some(k) = changed.keys().next() {
+            return Err(Problem::mismatch(format!("the module has no settings schema ({k})")));
+        }
+        self.settings = all;
+        self.save()
+    }
+
+    /// Refuses a folder the module writes to (format folder, x-witty-access write) that is a system
+    /// folder, the server's own or a library's. Empty means the data folder, which is fine.
+    fn check_write_folders(&self, schema: &Value, changed: &BTreeMap<String, Value>) -> Result<(), Problem> {
+        let libraries: Vec<&str> = made::LIBRARY_FOLDERS.iter().map(|(_, f)| *f).collect();
+        for (k, v) in changed {
+            let p = &schema["properties"][k];
+            let write = p["format"] == "folder" && p["x-witty-access"] == "write";
+            let Some(path) = v.as_str().filter(|f| write && !f.trim().is_empty()) else { continue };
+            if let Some(why) = crate::folders::refuse(path, &self.own, &libraries) {
+                return Err(Problem::new(400, "WM4020", "That folder can't be written to", format!("{k}: {path:?} is {why}"))
+                    .fix("Pick a folder of its own, away from the system, the server and the libraries."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes what a person has set for themselves. A null takes a value away, so the default
+    /// applies again.
+    pub fn set_person_settings(&mut self, person: i64, changed: BTreeMap<String, Value>) -> Result<(), Problem> {
+        let Some(schema) = &self.schema else {
+            let k = changed.keys().next().map_or(String::new(), |k| format!(" ({k})"));
+            return Err(Problem::mismatch(format!("the module has no settings schema{k}")));
+        };
+        let mine = witty_schemas::person_settings(schema);
+        if let Some(k) = changed.keys().find(|k| !mine.contains(k)) {
+            let how = if schema["properties"].get(k).is_some() {
+                "is a setting of the server's, not a person's"
+            } else {
+                "isn't one of the module's settings"
+            };
+            return Err(Problem::mismatch(format!("{k} {how}")));
+        }
+        let mut own = self.mine.get(&person).cloned().unwrap_or_default();
+        for (k, v) in changed {
+            if v.is_null() {
+                own.remove(&k);
+            } else {
+                own.insert(k, v);
+            }
+        }
+        let v = witty_schemas::compile(&witty_schemas::split_settings(schema).1).map_err(Problem::mismatch)?;
+        if let Some(m) = witty_schemas::mismatches(&v, &json!(own)).first() {
+            return Err(Problem::mismatch(format!("{}: {}", m.pointer, m.message)));
+        }
+        if own.is_empty() {
+            self.mine.remove(&person);
+        } else {
+            self.mine.insert(person, own);
+        }
+        self.save()
+    }
+}
+
+pub struct Api(pub Weak);
+
+fn gone() -> Problem {
+    Problem::unreachable("WittyHost is stopping")
+}
+
+/// The route of a feature's provider that a transcode reads: the provider is found as a feature
+/// call finds it (a fake one, or the module's own), and 404 when there is none.
+fn read_feature(h: &crate::WittyHost, name: &str, route: &str) -> Result<transcode::FeatureRead, Problem> {
+    let provided = h.0.o.provided.iter().any(|p| p.feature == name) || h.manifest().provides.iter().any(|p| p.name == name);
+    if !provided {
+        return Err(missing("shared feature here", name));
+    }
+    let found = h.0.o.provided_routes.iter().find(|r| r.feature == name && r.path == route);
+    let found = found.ok_or_else(|| missing(&format!("route of the feature {name}"), route))?;
+    Ok(transcode::FeatureRead { feature: name.to_owned(), route: route.to_owned(), bytes: found.bytes.clone() })
+}
+
+fn missing(what: &str, id: &str) -> Problem {
+    Problem::new(404, "WM4001", "It isn't there", format!("there is no {what} {id:?}"))
+}
+
+/// The people whose history is asked for, a list of ids with commas between: at most 50, each a
+/// known person, and the call needs history.read.
+fn watched_by(s: &State, c: &Claims, who: Option<&str>) -> Result<Vec<i64>, Problem> {
+    let ids: Vec<&str> = who.into_iter().flat_map(|w| w.split(',')).map(str::trim).filter(|i| !i.is_empty()).collect();
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    if !c.capabilities.iter().any(|x| x == "history.read") {
+        return Err(Problem::new(403, "WM2003", "The module may not do this", "watchedBy needs the capability history.read")
+            .fix("Ask for history.read in witty.json's permissions."));
+    }
+    if ids.len() > 50 {
+        return Err(Problem::mismatch("watchedBy has more than 50 people"));
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for i in ids {
+        let p: i64 =
+            i.parse().map_err(|_| Problem::mismatch(format!("watchedBy is people's ids with commas between, and {i:?} isn't one")))?;
+        if !s.people.iter().any(|x| x.id == p) {
+            return Err(missing("person", i));
+        }
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// The person a call is made for: the one it acts for, or when it acts for nobody, any known person.
+fn acting_for(h: &crate::WittyHost, c: &Claims, person: i64) -> Result<Person, Problem> {
+    if let Some(p) = &c.person {
+        return if p.id == person {
+            Ok(p.clone())
+        } else {
+            Err(Problem::new(403, "WM2003", "Not for this person", "the call acts for another person, and can't name someone else"))
+        };
+    }
+    h.state().people.iter().find(|p| p.id == person).cloned().ok_or_else(|| missing("person", &person.to_string()))
+}
+
+/// A page of a list: the cursor is how many came before it.
+fn page<T: Clone>(all: &[T], cursor: Option<&str>, limit: i64) -> Result<(Vec<T>, Option<String>), Problem> {
+    let from: usize = cursor.unwrap_or("0").parse().map_err(|_| Problem::mismatch("cursor isn't one of the host's"))?;
+    let to = from.saturating_add(limit.clamp(1, 500) as usize);
+    Ok((all.iter().skip(from).take(to - from).cloned().collect(), (to < all.len()).then(|| to.to_string())))
+}
+
+impl HostApi for Api {
+    type Ctx = Claims;
+
+    async fn get_activity(&self, _: Claims) -> Result<PlayingNow, Problem> {
+        Ok(PlayingNow { playing: i64::from(self.0.get().ok_or_else(gone)?.state().playing) })
+    }
+
+    async fn hello(&self, c: Claims) -> Result<HostInfo, Problem> {
+        Ok(HostInfo {
+            host: "witty dev".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            api: witty_schemas::API.into(),
+            module: c.module,
+            process: c.process,
+            capabilities: c.capabilities,
+        })
+    }
+
+    async fn renew_token(&self, c: Claims) -> Result<Token, Problem> {
+        let (token, expires) = self.0.get().ok_or_else(gone)?.0.signer.mint(c, token::PROCESS);
+        Ok(Token { token, expires })
+    }
+
+    async fn grants(&self, c: Claims) -> Result<Grants, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let one = |p: &witty_manifest::Permission| Grant {
+            capability: p.capability.clone(),
+            granted: c.capabilities.contains(&p.capability),
+            hosts: p.hosts.clone(),
+            programs: p.programs.clone(),
+            libraries: p.libraries.clone(),
+            devices: p.devices.clone(),
+            features: p.features.clone(),
+            ports: p
+                .ports
+                .iter()
+                .map(|r| PortRange {
+                    protocol: if r.protocol == "tcp" { PortRangeProtocol::Tcp } else { PortRangeProtocol::Udp },
+                    from: i64::from(r.from),
+                    to: i64::from(r.to),
+                })
+                .collect(),
+        };
+        Ok(Grants { grants: h.manifest().permissions.iter().map(one).collect() })
+    }
+
+    async fn verify_native(&self, _: Claims, b: NativeFile) -> Result<NativePath, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let n = h.0.native.as_ref().ok_or_else(|| Problem::not_answered("verifyNative: the module has no native list"))?;
+        let b = tokio::task::block_in_place(|| n.verify(&b.file))?;
+        h.record().add(Kind::HostCall, "", json!({"operation": "verifyNative", "native": b}));
+        Ok(NativePath { path: b })
+    }
+
+    async fn remove_native(&self, _: Claims, name: String) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let n = h.0.native.as_ref().ok_or_else(|| Problem::not_answered("removeNative: the module has no native list"))?;
+        n.remove(&name)
+    }
+
+    async fn list_libraries(&self, _: Claims) -> Result<Libraries, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let libraries = h.state().all_libraries();
+        Ok(Libraries { libraries })
+    }
+
+    async fn rescan_library(&self, _: Claims, id: String) -> Result<ScanStarted, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        if !h.state().all_libraries().iter().any(|l| l.id == id) {
+            return Err(missing("library", &id));
+        }
+        h.send(events::LIBRARY_SCAN_FINISHED, json!({"library": id, "added": 0, "changed": 0, "removed": 0}));
+        Ok(ScanStarted { task: format!("scan-{id}") })
+    }
+
+    async fn list_items(&self, c: Claims, q: ListItemsParams) -> Result<ItemPage, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let text = q.q.unwrap_or_default().to_lowercase();
+        let fits = |i: &&Item| {
+            q.library.as_ref().is_none_or(|l| *l == i.library)
+                && q.kind.as_ref().is_none_or(|k| *k == i.kind)
+                && i.title.to_lowercase().contains(&text)
+        };
+        let state = h.state();
+        let watched_by = watched_by(&state, &c, q.watched_by.as_deref())?;
+        let shown = |i: &Item| state.shown(i, q.detail == Some(true), &watched_by);
+        let all: Vec<Item> = match q.ids.as_deref() {
+            None => state.all_items().filter(fits).map(shown).collect(),
+            Some(ids) => {
+                let ids: Vec<&str> = ids.split(',').filter(|i| !i.is_empty()).collect();
+                if ids.len() > 500 {
+                    return Err(Problem::mismatch("ids has more than 500 ids"));
+                }
+                // In the order asked; what the person may see is every item here.
+                ids.iter().filter_map(|id| state.item(id)).filter(fits).map(shown).collect()
+            }
+        };
+        drop(state);
+        let (items, next) = page(&all, q.cursor.as_deref(), q.limit.unwrap_or(50))?;
+        Ok(ItemPage { items, next })
+    }
+
+    async fn get_item(&self, c: Claims, id: String, q: GetItemParams) -> Result<Item, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let s = h.state();
+        let watched_by = watched_by(&s, &c, q.watched_by.as_deref())?;
+        s.item(&id).map(|i| s.shown(i, q.detail == Some(true), &watched_by)).ok_or_else(|| missing("item", &id))
+    }
+
+    async fn update_item(&self, _: Claims, id: String, b: ItemPatch) -> Result<Item, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let item = {
+            let mut s = h.state();
+            let i = s.item_for_change(&id).ok_or_else(|| missing("item", &id))?;
+            if let Some(t) = b.title {
+                i.title = t;
+            }
+            i.year = b.year.or(i.year);
+            i.fields.extend(b.fields);
+            i.clone()
+        };
+        h.send(events::LIBRARY_ITEM_CHANGED, json!({"item": item.id, "library": item.library, "kind": item.kind}));
+        Ok(item)
+    }
+
+    async fn set_play_route(&self, c: Claims, id: String, b: PlayRoute) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().set_play_route(&c.module, &id, &b.route)
+    }
+
+    async fn delete_item(&self, _: Claims, id: String) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().delete_item(&id)
+    }
+
+    async fn create_library(&self, _: Claims, b: LibraryNew) -> Result<Library, Problem> {
+        self.0.get().ok_or_else(gone)?.state().create_library(&b)
+    }
+
+    async fn rename_library(&self, _: Claims, id: String, b: LibraryRename) -> Result<Library, Problem> {
+        self.0.get().ok_or_else(gone)?.state().rename_library(&id, &b.name)
+    }
+
+    async fn delete_library(&self, _: Claims, id: String) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().delete_library(&id)
+    }
+
+    async fn put_library_items(&self, _: Claims, id: String, b: LibraryEntries) -> Result<LibraryItemIds, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let module = h.manifest().id.clone();
+        let ids = h.state().put_items(&module, &id, &b)?;
+        Ok(ids)
+    }
+
+    async fn put_history(&self, _: Claims, item: String, b: HistoryPut) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().put_history(&item, &b)
+    }
+
+    async fn put_item_picture(
+        &self,
+        _: Claims,
+        headers: HeaderMap,
+        id: String,
+        kind: String,
+        data: Vec<u8>,
+    ) -> Result<PictureMade, Problem> {
+        let kind_of = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+        let made = self.0.get().ok_or_else(gone)?.state().put_picture(&id, &kind, kind_of, data)?;
+        Ok(PictureMade { id: made })
+    }
+
+    async fn delete_item_picture(&self, _: Claims, id: String, kind: String) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().delete_picture(&id, &kind)
+    }
+
+    async fn items_allowed(&self, _: Claims, b: AllowedRequest) -> Result<Allowed, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        if b.items.len() > 500 {
+            return Err(Problem::mismatch("items has more than 500 ids"));
+        }
+        let s = h.state();
+        if !s.people.iter().any(|p| p.id == b.person) {
+            return Err(missing("person", &b.person.to_string()));
+        }
+        let ceiling = made::ceiling(b.person);
+        let ok = |id: &String| {
+            s.item(id).is_some_and(|i| {
+                let min = s.detail(i).min_age;
+                ceiling.is_none_or(|c| min.is_none_or(|m| m <= c))
+            })
+        };
+        Ok(Allowed { allowed: b.items.iter().map(ok).collect() })
+    }
+
+    async fn ratings_allowed(&self, _: Claims, b: RatingsAllowedRequest) -> Result<RatingsAllowed, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        if !(1..=200).contains(&b.ratings.len()) {
+            return Err(Problem::mismatch("ratings has 1 to 200 ratings"));
+        }
+        if b.ratings.iter().any(|r| r.system.chars().count() > 32 || r.value.chars().count() > 32) {
+            return Err(Problem::mismatch("a rating's system and value are at most 32 characters"));
+        }
+        if !h.state().people.iter().any(|p| p.id == b.person) {
+            return Err(missing("person", &b.person.to_string()));
+        }
+        let ok = |r: &RatingValue| match made::rating_age(&r.system, &r.value) {
+            Some(age) => made::ceiling(b.person).is_none_or(|c| age <= c),
+            None => !made::limited(b.person),
+        };
+        Ok(RatingsAllowed { allowed: b.ratings.iter().map(ok).collect() })
+    }
+
+    async fn get_server(&self, _: Claims) -> Result<ServerInfo, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        // The host listens on a local socket, not on the network: the address says so.
+        let address = format!("witty-host://{}", witty_api::rt::escape(&h.0.at));
+        Ok(ServerInfo { address, name: "witty-host".into(), version: env!("CARGO_PKG_VERSION").into() })
+    }
+
+    async fn read_item_file(
+        &self,
+        c: Claims,
+        headers: HeaderMap,
+        id: String,
+        index: i64,
+        q: ReadItemFileParams,
+    ) -> Result<Response, Problem> {
+        let item = self.get_item(c, id, GetItemParams::default()).await?;
+        let path = match q.path {
+            // A path wins over the index, and must stay inside the item.
+            Some(p) => {
+                transcode::relative(&p, "path")?;
+                item.files.iter().find(|f| f.path == p).ok_or_else(|| missing("file", &p))?;
+                p
+            }
+            None => item.files.iter().find(|f| f.index == index).ok_or_else(|| missing("file", &index.to_string()))?.path.clone(),
+        };
+        let bytes = self.0.get().ok_or_else(gone)?.state().file_bytes(&item.id, &path);
+        Ok(ranged(&headers, bytes))
+    }
+
+    async fn read_scan_file(&self, _: Claims, _: HeaderMap, q: ReadScanFileParams) -> Result<Response, Problem> {
+        // bytes=a-b or bytes=a-, and nothing else: no suffix, no several ranges.
+        let bad = || Problem::mismatch("Range is bytes=a-b or bytes=a-");
+        let (from, to) = q.range.strip_prefix("bytes=").and_then(|r| r.split_once('-')).ok_or_else(bad)?;
+        let from: usize = from.parse().map_err(|_| bad())?;
+        let to: Option<usize> = if to.is_empty() { None } else { Some(to.parse().map_err(|_| bad())?) };
+        if to.is_some_and(|t| t < from) {
+            return Err(bad());
+        }
+        let h = self.0.get().ok_or_else(gone)?;
+        let s = h.state();
+        let all = s.scan_file(&q.library, &q.path).ok_or_else(|| missing("file", &q.path))?;
+        let len = all.len();
+        if from >= len {
+            return Err(Problem::new(416, "WM3002", "The request doesn't match the contract", format!("the file has {len} bytes")));
+        }
+        let last = to.map_or(len - 1, |t| t.min(len - 1)).min(from + SCAN_READ_MOST - 1);
+        let kind = (header::CONTENT_TYPE, "application/octet-stream".to_owned());
+        let range = (header::CONTENT_RANGE, format!("bytes {from}-{last}/{len}"));
+        Ok((StatusCode::PARTIAL_CONTENT, [kind, range], all[from..=last].to_vec()).into_response())
+    }
+
+    async fn get_picture(&self, _: Claims, _: HeaderMap, id: String) -> Result<Response, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let (kind, bytes) = h.state().picture(&id).ok_or_else(|| missing("picture", &id))?;
+        Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response())
+    }
+
+    async fn transcode(&self, c: Claims, b: TranscodeRequest) -> Result<TranscodeStream, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        s.end_idle(Instant::now());
+        let routes = h.routes().map(witty_hostkit::routes::Routes::all);
+        let made = transcode::check(&s, h.manifest(), routes, h.data(), &c, &b)?;
+        let id = format!("stream-{}", &witty_hostkit::secret()[..8]);
+        // The provider of a feature's route is looked for after the request is known to be fine.
+        let feature = b.feature.as_ref().map(|f| read_feature(&h, &f.name, &f.route)).transpose()?;
+        match made {
+            transcode::Made::Still => Ok(TranscodeStream { session: None, url: format!("/api/v2/stills/{id}.jpg") }),
+            transcode::Made::Data(path) => {
+                drop(s);
+                let file = h.data().join(&path);
+                let written =
+                    file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, b"made up, not audio"));
+                written.map_err(|e| Problem::new(500, "WM3004", "Something went wrong", format!("{path}: {e}")))?;
+                Ok(TranscodeStream { session: None, url: format!("data:{path}") })
+            }
+            transcode::Made::Recording { to, file, append } => {
+                // witty-host records nothing real: it makes the file, or goes on at the end of the
+                // one that is there, and the session stays until ended. A feature route's bytes are
+                // what it writes, so a test sees what was read.
+                let bytes: &[u8] = match &feature {
+                    Some(f) => &f.bytes,
+                    None if append => b"made up, more of the recording",
+                    None => b"made up, not a recording",
+                };
+                let made = if append {
+                    use std::io::Write;
+                    std::fs::OpenOptions::new().append(true).open(&file).and_then(|mut f| f.write_all(bytes))
+                } else {
+                    file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, bytes))
+                };
+                made.map_err(|_| Problem::new(507, "WM3004", "Something went wrong", "the recording can't be written (disk)"))?;
+                s.recordings.insert(id.clone(), feature);
+                Ok(TranscodeStream { session: Some(id), url: to })
+            }
+            transcode::Made::Session { live, titles, hls } => {
+                let limits = transcode::Limits { max_height: b.max_height, max_kbps: None };
+                s.streams.insert(id.clone(), transcode::Stream { last: Instant::now(), live, titles, hls, limits, feature });
+                Ok(TranscodeStream { url: format!("/api/v2/playbacks/{id}/index.m3u8"), session: Some(id) })
+            }
+        }
+    }
+
+    async fn end_transcode(&self, _: Claims, session: String) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        s.end_idle(Instant::now());
+        if s.recordings.remove(&session).is_some() {
+            drop(s);
+            h.send(witty_api::host::events::TRANSCODE_ENDED, serde_json::json!({"session": session, "reason": "stopped"}));
+            return Ok(());
+        }
+        s.streams.remove(&session).map(drop).ok_or_else(|| missing("session", &session))
+    }
+
+    async fn create_ticket(&self, c: Claims, b: TicketRequest) -> Result<RouteTicket, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let bad = b.path.len() > 512
+            || !b.path.starts_with('/')
+            || b.path.contains(['?', '#', '\\', '\0'])
+            || b.path.split('/').any(|p| p == ".." || p == ".");
+        if bad {
+            return Err(Problem::mismatch("path is a prefix of a route's path: it starts with /, and has no ?, # or .. in it"));
+        }
+        if !(1..=21_600).contains(&b.ttl) {
+            return Err(Problem::mismatch("ttl is 1 to 21600 seconds (6 hours)"));
+        }
+        let person = match b.person {
+            Some(p) => Some(acting_for(&h, &c, p)?),
+            None => c.person.clone(),
+        };
+        let ticket = h.mint_ticket(&b.path, person, std::time::Duration::from_secs(b.ttl as u64));
+        Ok(RouteTicket { query: format!("ticket={ticket}"), ticket })
+    }
+
+    async fn start_session(&self, c: Claims, b: PlayStart) -> Result<PlaySession, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let person = acting_for(&h, &c, b.person)?;
+        if b.title.trim().is_empty() || b.title.chars().count() > 200 {
+            return Err(Problem::mismatch("title is 1 to 200 characters"));
+        }
+        let kind = format!("{:?}", b.kind).to_lowercase();
+        let mut s = h.state();
+        if let Some(i) = &b.item {
+            s.item(i).ok_or_else(|| missing("item", i))?;
+        }
+        let refuse = |code: &str, title: &str, why: &str| Problem::new(403, code, title, why.to_owned());
+        if s.signed_out.contains(&person.id) {
+            return Err(refuse("WM4014", "The person is signed out", "nobody can play for a person who is signed out"));
+        }
+        if made::kind_off(person.id, &kind) {
+            return Err(refuse("WM4013", "That kind of play is off", &format!("{kind} is turned off for this profile")));
+        }
+        if made::screen_time(person.id).is_some_and(|max| s.screen.get(&person.id).copied().unwrap_or(0.0) >= max) {
+            return Err(refuse("WM4012", "Screen time is used up", "this person has no screen time left today"));
+        }
+        s.next_id += 1;
+        let id = format!("play-{}", s.next_id);
+        s.plays.insert(id.clone(), Play { person: person.id, position: None, paused: false });
+        Ok(PlaySession { session: id })
+    }
+
+    async fn change_session(&self, _: Claims, id: String, b: PlayChange) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        let p = s.plays.get_mut(&id).ok_or_else(|| missing("session", &id))?;
+        if b.position.is_some_and(|x| !x.is_finite() || x < 0.0) {
+            return Err(Problem::mismatch("position is 0 or more"));
+        }
+        p.position = b.position.or(p.position);
+        if let Some(st) = b.state {
+            p.paused = st == PlayChangeState::Paused;
+        }
+        Ok(())
+    }
+
+    async fn end_session(&self, _: Claims, id: String) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        h.state().plays.remove(&id).map(drop).ok_or_else(|| missing("session", &id))
+    }
+
+    async fn add_audit(&self, c: Claims, b: AuditEntry) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        let mut parts = b.action.split('.');
+        let fine = b.action.len() <= 64
+            && parts.next().is_some_and(|f| word(f) && f.starts_with(|c: char| c.is_ascii_lowercase()))
+            && parts.all(word);
+        if !fine {
+            return Err(Problem::mismatch("action is a lowercase dotted id of at most 64 characters, such as channel.record"));
+        }
+        if b.detail.as_deref().is_some_and(|d| d.len() > 2048) || b.target.as_deref().is_some_and(|t| t.chars().count() > 256) {
+            return Err(Problem::mismatch("detail is at most 2 KB and target at most 256 characters"));
+        }
+        let person = match b.person {
+            Some(p) => Some(acting_for(&h, &c, p)?.id),
+            None => c.person.as_ref().map(|p| p.id),
+        };
+        let mut s = h.state();
+        s.audit.push(AuditRow { time: jiff::Timestamp::now(), action: b.action, target: b.target, detail: b.detail, person });
+        let over = s.audit.len().saturating_sub(10_000);
+        s.audit.drain(..over);
+        s.save()
+    }
+
+    async fn list_audit(&self, _: Claims, q: ListAuditParams) -> Result<AuditPage, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let newest_first: Vec<AuditRow> = h.state().audit.iter().rev().cloned().collect();
+        let (rows, next) = page(&newest_first, q.cursor.as_deref(), q.limit.unwrap_or(50).min(200))?;
+        Ok(AuditPage { rows, next })
+    }
+
+    async fn get_settings(&self, c: Claims) -> Result<Settings, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let person = c.person.map(|p| h.state().person_values(p.id)).unwrap_or_default();
+        Ok(Settings { values: h.settings(), person })
+    }
+
+    async fn put_settings(&self, c: Claims, b: SettingsPut) -> Result<(), Problem> {
+        if c.person.as_ref().is_some_and(|p| !p.admin) {
+            return Err(Problem::new(403, "WM2007", "This account may not do that", "putSettings"));
+        }
+        self.0.get().ok_or_else(gone)?.set_settings(b.values)
+    }
+
+    async fn put_my_settings(&self, c: Claims, b: PersonSettings) -> Result<(), Problem> {
+        let Some(p) = c.person else {
+            return Err(Problem::new(
+                403,
+                "WM4003",
+                "No person",
+                "putMySettings changes a person's own settings, and this call acts for nobody",
+            )
+            .fix("Call it with a person's token: from a route a person called, not from a job or an event."));
+        };
+        self.0.get().ok_or_else(gone)?.set_person_settings(p.id, b.values)
+    }
+
+    async fn list_places(&self, c: Claims) -> Result<Places, Problem> {
+        if !c.person.as_ref().is_some_and(|p| p.admin) {
+            return Err(crate::browse::admins_only());
+        }
+        tokio::task::spawn_blocking(crate::browse::places).await.map_err(|e| Problem::unreachable(e.to_string()))
+    }
+
+    async fn list_folder(&self, c: Claims, q: ListFolderParams) -> Result<Folder, Problem> {
+        if !c.person.as_ref().is_some_and(|p| p.admin) {
+            return Err(crate::browse::admins_only());
+        }
+        tokio::task::spawn_blocking(move || crate::browse::folder(&q)).await.map_err(|e| Problem::unreachable(e.to_string()))?
+    }
+
+    async fn get_stats_catalog(&self, c: Claims) -> Result<StatsCatalog, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let viewers = h.state().stats.viewers;
+        crate::stats::catalog(viewers, c.person.as_ref())
+    }
+
+    async fn get_stats_now(&self, c: Claims, q: GetStatsNowParams) -> Result<StatsNow, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        let (viewers, n) = (s.stats.viewers, s.stats.readings);
+        let out = crate::stats::now(viewers, c.person.as_ref(), &q, n)?;
+        s.stats.readings += 1;
+        Ok(out)
+    }
+
+    async fn get_stats_history(&self, c: Claims, q: GetStatsHistoryParams) -> Result<StatsHistory, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let viewers = h.state().stats.viewers;
+        crate::stats::history(viewers, c.person.as_ref(), &q)
+    }
+
+    async fn get_stats_drives(&self, c: Claims) -> Result<StatsDrives, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let viewers = h.state().stats.viewers;
+        crate::stats::drives(viewers, c.person.as_ref())
+    }
+
+    async fn get_stats_report(&self, c: Claims) -> Result<StatsReport, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let s = h.state();
+        let libraries: Vec<(String, String, String)> =
+            s.all_libraries().iter().map(|l| (l.id.clone(), l.name.clone(), l.kind.clone())).collect();
+        crate::stats::report(s.stats.viewers, c.person.as_ref(), &libraries)
+    }
+
+    async fn get_secret(&self, _: Claims, name: String) -> Result<Secret, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let value = h.state().secrets.get(&name).cloned().ok_or_else(|| missing("secret", &name))?;
+        Ok(Secret { name, value })
+    }
+
+    async fn list_store(&self, _: Claims, q: ListStoreParams) -> Result<StoreList, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let prefix = q.prefix.unwrap_or_default();
+        let one = |(k, (version, value)): (&String, &(i64, Value))| StoreValue { key: k.clone(), value: value.clone(), version: *version };
+        let all: Vec<StoreValue> = h.state().store.iter().filter(|(k, _)| k.starts_with(&prefix)).map(one).collect();
+        let (entries, next) = page(&all, q.cursor.as_deref(), 100)?;
+        Ok(StoreList { entries, next })
+    }
+
+    async fn get_store(&self, _: Claims, key: String) -> Result<StoreValue, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let (version, value) = h.state().store.get(&key).cloned().ok_or_else(|| missing("store entry", &key))?;
+        Ok(StoreValue { key, value, version })
+    }
+
+    async fn put_store(&self, _: Claims, key: String, q: PutStoreParams, b: StorePut) -> Result<StoreValue, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        let now = s.store.get(&key).map_or(0, |e| e.0);
+        if let Some(want) = q.if_match.as_ref().filter(|w| w.trim_matches('"') != now.to_string()) {
+            return Err(Problem::new(412, "WM4002", "It changed in the meantime", format!("{key} is at version {now}, not {want}")));
+        }
+        s.store.insert(key.clone(), (now + 1, b.value.clone()));
+        s.save()?;
+        Ok(StoreValue { key, value: b.value, version: now + 1 })
+    }
+
+    async fn delete_store(&self, _: Claims, key: String) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        s.store.remove(&key);
+        s.save()
+    }
+
+    async fn notify(&self, c: Claims, b: Notification) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.record().add(Kind::Notification, &c.process, json!(b));
+        Ok(())
+    }
+
+    async fn put_wake(&self, _: Claims, key: String, b: WakePut) -> Result<(), Problem> {
+        key_fits(&key)?;
+        let h = self.0.get().ok_or_else(gone)?;
+        let now = jiff::Timestamp::now().as_second();
+        if b.at <= now || b.at > now + FURTHEST_WAKE {
+            return Err(Problem::mismatch("at is a time after now and at most 366 days ahead, in seconds since 1970"));
+        }
+        let process = b.process.unwrap_or_default();
+        if !process.is_empty() && !h.manifest().processes.contains_key(&process) {
+            return Err(Problem::new(400, "WM1005", "Unknown process", format!("the module has no process {process:?}"))
+                .fix("Name one of the module's processes, or leave process out for the main one."));
+        }
+        {
+            let mut s = h.state();
+            if !s.wakes.contains_key(&key) && s.wakes.len() >= MOST_WAKES {
+                return Err(too_many("WM4022", "Too many wakes", "wakes", MOST_WAKES));
+            }
+            s.wakes.insert(key, Wake { at: b.at, process });
+            s.save()?;
+        }
+        h.0.bell.notify_one();
+        Ok(())
+    }
+
+    async fn delete_wake(&self, _: Claims, key: String) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        s.wakes.remove(&key).ok_or_else(|| missing("wake", &key))?;
+        s.save()
+    }
+
+    async fn put_activity(&self, c: Claims, key: String, b: ActivityPut) -> Result<(), Problem> {
+        key_fits(&key)?;
+        let h = self.0.get().ok_or_else(gone)?;
+        if !(1..=100).contains(&b.title.chars().count()) {
+            return Err(Problem::mismatch("title is 1 to 100 characters"));
+        }
+        if b.progress.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
+            return Err(Problem::mismatch("progress is 0 to 1"));
+        }
+        if b.detail.as_ref().is_some_and(|d| d.chars().count() > 200) {
+            return Err(Problem::mismatch("detail is at most 200 characters"));
+        }
+        let mut s = h.state();
+        if !s.activities.contains_key(&key) && s.activities.len() >= MOST_ACTIVITIES {
+            return Err(too_many("WM4023", "Too many activities", "activities on the Tasks page", MOST_ACTIVITIES));
+        }
+        s.activities.insert(key.clone(), Activity { key, process: c.process, title: b.title, progress: b.progress, detail: b.detail });
+        Ok(())
+    }
+
+    async fn delete_activity(&self, _: Claims, key: String) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().activities.remove(&key);
+        Ok(())
+    }
+
+    async fn get_folder_space(&self, _: Claims, setting: String) -> Result<FolderSpace, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let path = {
+            let s = h.state();
+            let p = s.schema.as_ref().map(|v| &v["properties"][setting.as_str()]);
+            if p.is_none_or(|p| p["format"] != "folder") {
+                return Err(Problem::mismatch(format!("{setting} isn't a setting with format folder")));
+            }
+            let set = s.settings.get(&setting).and_then(Value::as_str).filter(|f| !f.trim().is_empty());
+            set.ok_or_else(|| Problem::new(404, "WM4001", "It isn't there", format!("the setting {setting} has no folder set")))?.to_owned()
+        };
+        let (free, total) = tokio::task::spawn_blocking(move || crate::folders::space(&path))
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| Problem::new(500, "WM3004", "Something went wrong", format!("the volume of {setting} can't be read")))?;
+        Ok(FolderSpace { free: free.min(i64::MAX as u64) as i64, total: total.min(i64::MAX as u64) as i64 })
+    }
+
+    async fn change_transcode(&self, _: Claims, session: String, b: TranscodeLimits) -> Result<(), Problem> {
+        transcode::check_limits(&b)?;
+        let h = self.0.get().ok_or_else(gone)?;
+        let mut s = h.state();
+        s.end_idle(Instant::now());
+        if s.recordings.contains_key(&session) {
+            return Err(Problem::mismatch("a recording has no picture size or bitrate to change"));
+        }
+        let stream = s.streams.get_mut(&session).ok_or_else(|| missing("session", &session))?;
+        if !stream.hls {
+            return Err(Problem::mismatch("only an HLS session has limits to change: this one makes a file"));
+        }
+        // The real host applies it at the next segment boundary, on the same timeline and playlist.
+        stream.limits.max_height = b.max_height.or(stream.limits.max_height);
+        stream.limits.max_kbps = b.max_kbps.or(stream.limits.max_kbps);
+        stream.last = Instant::now();
+        Ok(())
+    }
+
+    async fn job_progress(&self, c: Claims, b: Progress) -> Result<(), Problem> {
+        let d = json!({"run": b.run, "state": "running", "done": b.done, "note": b.note});
+        self.0.get().ok_or_else(gone)?.record().add(Kind::Job, &c.process, d);
+        Ok(())
+    }
+
+    async fn list_users(&self, _: Claims) -> Result<Users, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let one = |p: &Person| User { id: p.id, name: p.name.clone(), admin: p.admin, avatar: None };
+        let users = h.state().people.iter().map(one).collect();
+        Ok(Users { users })
+    }
+
+    async fn get_feature(&self, _: Claims, name: String) -> Result<Feature, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        if let Some(p) = h.0.o.provided.iter().find(|p| p.feature == name) {
+            let version = p.contract["version"].as_str().unwrap_or("1.0.0").to_owned();
+            return Ok(Feature { name, version, provider: crate::FAKE_PROVIDER.into() });
+        }
+        let m = h.manifest();
+        let f = m.provides.iter().find(|p| p.name == name).ok_or_else(|| missing("shared feature here", &name))?;
+        Ok(Feature { name, version: f.version.clone(), provider: m.id.clone() })
+    }
+
+    async fn call_feature(&self, c: Claims, name: String, call: String, b: FeatureCall) -> Result<FeatureAnswer, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let fake = h.0.o.provided.iter().find(|p| p.feature == name);
+        let (contract, process) = match fake {
+            Some(p) => (p.contract.clone(), None),
+            None => {
+                let f = h.manifest().provides.iter().find(|p| p.name == name).ok_or_else(|| missing("shared feature here", &name))?;
+                // The contract says which calls there are, and what a request and an answer look like.
+                let text = std::fs::read_to_string(h.0.o.dir.join(Path::new(&f.contract)))
+                    .map_err(|e| Problem::mismatch(format!("{}: {e}", f.contract)))?;
+                let contract: Value = serde_json::from_str(&text).map_err(|e| Problem::mismatch(format!("{}: {e}", f.contract)))?;
+                (contract, Some(f.process.clone()))
+            }
+        };
+        let (request, response) =
+            witty_schemas::feature_call(&contract, &call).ok_or_else(|| missing(&format!("call of the feature {name}"), &call))?;
+        let check = |schema: &Value, v: &Value| -> Result<Option<String>, Problem> {
+            let v2 = witty_schemas::compile(schema).map_err(Problem::mismatch)?;
+            Ok(witty_schemas::mismatches(&v2, v).first().map(|m| format!("{}: {}", m.pointer, m.message)))
+        };
+        if let Some(m) = check(request, &b)? {
+            return Err(Problem::mismatch(format!("the request of {name}.{call} doesn't match its contract at {m}")));
+        }
+        let answer = match (fake, process) {
+            (Some(p), _) => (p.handler)(&call, b)?,
+            (None, process) => {
+                let process = process.unwrap_or_default();
+                let l = h.process(&process)?.acquire().await?;
+                let asked = h.asked(c.person.as_ref(), &process, std::time::Duration::from_secs(30));
+                l.client(&asked)?.answer_feature(&name, &call, &b).await?
+            }
+        };
+        if let Some(m) = check(response, &answer)? {
+            return Err(Problem::new(502, "WM3006", "The answer doesn't match the contract", format!("{name}.{call} at {m}")));
+        }
+        Ok(answer)
+    }
+
+    async fn emit_event(&self, c: Claims, b: EmitEvent) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let m = h.manifest();
+        let read = |name: &str| -> Result<Value, Problem> {
+            let text = std::fs::read_to_string(h.0.o.dir.join(Path::new(name))).map_err(|e| Problem::mismatch(e.to_string()))?;
+            serde_json::from_str(&text).map_err(|e| Problem::mismatch(format!("{name}: {e}")))
+        };
+        // One of the module's own events, <module>.<type>; or one of the contract of a feature it
+        // provides, which the host delivers as <feature>.<type>.
+        let (kind, schema) = match m.events.emit.iter().find(|e| e.r#type == b.r#type) {
+            Some(declared) => (format!("{}.{}", m.id, b.r#type), read(&declared.schema)?),
+            None => {
+                let mut found = None;
+                for p in &m.provides {
+                    if let Some(s) = witty_schemas::feature_event(&read(&p.contract)?, &b.r#type) {
+                        found = Some((format!("{}.{}", p.name, b.r#type), s.clone()));
+                        break;
+                    }
+                }
+                found.ok_or_else(|| {
+                    Problem::mismatch(format!(
+                        "witty.json's events.emit has no {}, and no feature the module provides has that event",
+                        b.r#type
+                    ))
+                })?
+            }
+        };
+        let v = witty_schemas::compile(&schema).map_err(Problem::mismatch)?;
+        if let Some(w) = witty_schemas::mismatches(&v, &b.data).first() {
+            return Err(Problem::mismatch(format!("the event's data{}: {}", w.pointer, w.message)));
+        }
+        h.record().add(Kind::Emitted, &c.process, json!({"type": kind, "data": b.data}));
+        let e = module::Event { source: m.id.clone(), ..Default::default() };
+        h.queue(module::Event { id: witty_hostkit::secret()[..16].into(), r#type: kind, time: jiff::Timestamp::now(), data: b.data, ..e });
+        Ok(())
+    }
+
+    async fn open_socket(
+        &self,
+        c: Claims,
+        operation_id: String,
+        q: OpenSocketParams,
+        upgrade: axum::extract::ws::WebSocketUpgrade,
+    ) -> Result<Response, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let opened = h.open_process_socket(&c.process, c.person.as_ref(), &operation_id, q.witty_socket.as_deref()).await?;
+        Ok(witty_hostkit::socket::hold(upgrade, h.socket_limits()).on_upgrade(|other| opened.relay(other)))
+    }
+
+    async fn find_library(&self, c: Claims, name: String) -> Result<FoundLibrary, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let listed = h.manifest().permission("libraries").is_some_and(|p| p.libraries.contains(&name));
+        if !listed || !c.capabilities.iter().any(|x| x == "libraries") {
+            return Err(Problem::new(
+                403,
+                "WM2003",
+                "Capability not granted",
+                format!("{name} isn't a library the module lists, or it was refused"),
+            ));
+        }
+        h.0.o
+            .libraries
+            .get(&name)
+            .map(|path| FoundLibrary { path: path.clone() })
+            .ok_or_else(|| Problem::new(404, "WM4024", "Library not installed", format!("{name} isn't installed on this machine")))
+    }
+
+    async fn list_tools(&self, _: Claims) -> Result<Tools, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let asked = h.manifest().permission("programs").map(|p| p.programs.clone()).unwrap_or_default();
+        let find = |name: &str| {
+            let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+            let path = std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|p| p.is_file())?;
+            Some(Tool { name: name.into(), version: None, path: path.to_string_lossy().into_owned() })
+        };
+        Ok(Tools { tools: asked.iter().filter_map(|p| p.strip_prefix("tool:")).filter_map(find).collect() })
+    }
+}
+
+/// Answers with a part of a file, or all of it.
+fn ranged(h: &HeaderMap, all: Vec<u8>) -> Response {
+    let kind = (header::CONTENT_TYPE, "application/octet-stream".to_owned());
+    let takes = (header::ACCEPT_RANGES, "bytes".to_owned());
+    let Some(r) = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")) else {
+        return ([kind, takes], all).into_response();
+    };
+    let (from, to) = r.split_once('-').unwrap_or((r, ""));
+    let len = all.len();
+    if len == 0 {
+        return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, "bytes */0")]).into_response();
+    }
+    let (from, to) = match (from.parse::<usize>(), to.parse::<usize>()) {
+        (Ok(f), Ok(t)) => (f, t.min(len - 1)),
+        (Ok(f), Err(_)) => (f, len - 1),
+        (Err(_), Ok(last)) => (len.saturating_sub(last), len - 1),
+        _ => (1, 0),
+    };
+    if from > to || from >= len {
+        return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
+    }
+    let range = (header::CONTENT_RANGE, format!("bytes {from}-{to}/{len}"));
+    (StatusCode::PARTIAL_CONTENT, [kind, takes, range], all[from..=to].to_vec()).into_response()
+}
+
+/// A play route, and the module that set it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetRoute {
+    pub route: String,
+    pub by: String,
+}
+
+/// Whether a route is one a module's own player answers: `/play/<kind>/<module>/…`, at most 512
+/// characters, with no scheme or host, no `..`, `#`, `\`, spaces or control characters.
+pub fn play_route_fits(module: &str, route: &str) -> Result<(), String> {
+    if route.chars().count() > 512 {
+        return Err("route is longer than 512 characters".into());
+    }
+    if route.contains("..")
+        || route.contains('#')
+        || route.contains('\\')
+        || route.contains("//")
+        || route.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("route can't have .., #, \\, //, spaces or control characters".into());
+    }
+    let path = route.split('?').next().unwrap_or_default();
+    let mut parts = path.strip_prefix("/play/").ok_or("route starts /play/<kind>/<module id>/")?.splitn(3, '/');
+    let kind = parts.next().unwrap_or_default();
+    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err("route's kind is lowercase letters, digits and -".into());
+    }
+    if parts.next() != Some(module) {
+        return Err(format!("route is for this module's own player: /play/{kind}/{module}/…"));
+    }
+    if parts.next().is_none_or(str::is_empty) {
+        return Err(format!("route names what to play after /play/{kind}/{module}/"));
+    }
+    Ok(())
+}

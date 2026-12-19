@@ -1,0 +1,562 @@
+# Extension points and shared features (module API 7)
+
+Module API 7 opens WittyMediaServer to every module in the same way. This project's modules and
+anyone else's use the same manifest and the same public packages. No module gets a private hook, a
+special case or a code path of its own in the server. A module adds to the host only through
+the **extension points** below. It offers features to other modules, and uses theirs, only through
+the host's **shared-feature registry**.
+
+A module needs nothing from a server except what it names:
+
+- `minServer` and `maxServer` in `module.json`;
+- a range for every host feature it uses, in `integration.json`'s `host`.
+
+A server that offers less refuses the module and says why. An app too old to draw an extension
+point hides it and never breaks.
+
+The template module, [`template/wittyhello`](../template/wittyhello), uses every extension point. Its
+tests show that a module built only from WittyModule's public packages passes every check a server
+makes and answers every call a server makes. To start a new module, copy that folder.
+
+## Contents
+
+- [What a module declares, and where](#what-a-module-declares-and-where)
+- [Host features and their ranges](#host-features-and-their-ranges)
+- [Running something: `run`](#running-something-run)
+- [Menus and menu items](#menus-and-menu-items)
+- [Navigation and pages](#navigation-and-pages)
+- [Page commands](#page-commands)
+- [Settings sections](#settings-sections)
+- [Item actions](#item-actions)
+- [Home rows](#home-rows)
+- [Player controls](#player-controls)
+- [Background jobs](#background-jobs)
+- [API routes](#api-routes)
+- [Shared features](#shared-features)
+- [How every app draws them](#how-every-app-draws-them)
+- [Rules every extension point follows](#rules-every-extension-point-follows)
+
+## What a module declares, and where
+
+| Extension point | Declared in | Drawn or run by |
+|---|---|---|
+| The main menu | `sdui.json` `navigation` | Every app's own menu |
+| Other menus: account, Add, admin | `integration.json` `extends.menus` | Every app, from `GET /api/v2/extensions` |
+| Pages | `sdui.json` `pages` | Every app (server-driven) |
+| Web screens of its own | `integration.json` `web.routes` | The web app and the desktop app only |
+| Settings sections | `sdui.json` `settings` | Every app's own Settings |
+| A web screen in Settings | `integration.json` `web.settings` | The web app |
+| Item actions and library actions | `integration.json` `extends.actions` | Every app's item and library menus |
+| Home rows | `sdui.json` `inserts` with `"page": "home"` | Every app's Home |
+| Player controls | `integration.json` `extends.playerControls` | Every app's player |
+| Background jobs | `integration.json` `extends.jobs` | The server's job runner, shown in Tasks |
+| API routes | `integration.json` `http` | The server's route proxy |
+| Shared features | `integration.json` `provides` and `uses` | The host's registry |
+
+`sdui.json` and the parts of `integration.json` not listed here (`web.cards`, `players`, `readers`,
+`setup`, `scan`, `live`, `data`, `lifecycle`, `network`) are described in WittyMediaServer's
+`docs/SDUI-MODULES.md` and `docs/MODULES-API5.md`.
+
+## Host features and their ranges
+
+`integration.json` is format version 2. Its `host` object names a range for **every** host feature
+the module uses. `wittymodule check` and the server both refuse a file that uses one without
+naming it.
+
+| Host feature | Needed when the module has | WittyMediaServer 0.9.5-alpha offers |
+|---|---|---|
+| `http` | `http` routes | 1 |
+| `web` | a web part | 6 |
+| `sdui` | (its `sdui.json` names its catalogue revision instead) | 8 |
+| `host` | a service (`delivery: helper`), which calls the host API | 3 |
+| `ext` | anything in `extends` | 1 |
+| `features` | `provides` or `uses` | 1 |
+
+A range is one or two comparisons: `">=1 <2"`, `">=3"`, `"1"`. Write the version you tested
+against as the lower bound and the next major as the upper bound.
+
+## Running something: `run`
+
+A menu entry, an action and a player control all say what happens when someone chooses them. They
+use a `run` with **exactly one** of these:
+
+| Field | What happens |
+|---|---|
+| `op` | One of the module's SDUI ops (`sdui.ops`). The server calls the op's route for the person who chose it. Where there is an item, the item's id fills the route's item parameter, and the server checks the person may see that item first. |
+| `route` | A place in the app, such as `/page/wittyhello` or `/item/{id}/credits`. `{id}` is the item's id. |
+| `page` | One of the module's own SDUI pages, by id (`<module>` or `<module>-…`). Every app can open it. |
+
+Prefer `op` or `page`. A native app can draw both, while a `route` it doesn't know is hidden.
+
+## Menus and menu items
+
+The **main menu** is `sdui.json`'s `navigation` (see `docs/SDUI-MODULES.md`, Navigation). Every
+other host menu is `extends.menus`:
+
+```json
+"extends": { "menus": [
+  { "id": "wittyhello-tidy", "menu": "admin", "label": "Tidy notes", "icon": "sparkles", "admin": true, "run": { "op": "wittyhello.tidy" } },
+  { "id": "wittyhello-mine", "menu": "account", "label": "My notes", "icon": "list", "run": { "page": "wittyhello" } }
+] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | yes | `<module>` or `<module>-…`, unique among the module's menu entries |
+| `menu` | yes | `account` (the person's own menu), `add` (the Add menu) or `admin` (the administrator's tools) |
+| `label` | yes | One line of plain text, at most 40 characters |
+| `icon` | no | One of the host's icons (the SDUI catalogue's `Icons`), so every app draws the same picture |
+| `admin` | for `admin` | Shown to administrators only |
+| `run` | yes | [What happens](#running-something-run) |
+
+Entries go after the host's own entries, in order of module id and then file order.
+
+## Navigation and pages
+
+- **Pages** are `sdui.json` `pages`. Every app draws them, TVs included.
+- **A web screen of the module's own** is `integration.json` `web.routes`, drawn by the module's web
+  bundle. A TV app never shows it. Anything a person needs on a TV also needs an SDUI page.
+
+## Page commands
+
+An app posts every command of a page to the server: `POST /api/v2/commands/{op}` with
+`{screen, section?, item?, params?}`. A module's command is `<module>:<name>` (`wittyplay:room.create`): the colon
+tells it from the server's own commands, which are bare and may hold dots (`library.rescan`). It is
+declared in its screens.json `commands` with no `call` and no `path` (one with `call` goes to that route
+instead), and `witty check` refuses a module's command without its `<module>:` prefix. The server strips
+`<module>:` and calls the module's Module API operation `uiCommand`, `POST /v1/ui/commands/{command}`
+(since 7.0), like `uiSource` does for a source. In Rust a module registers one with
+`Module::command("name", handler)`, whose handler answers `Result<Answer, Problem>`, and the host calls
+`WittyHost::command(person, name, &request)`, which answers the typed `Answer`:
+
+```rust
+Module::new().command("rename", |_cx, req: CommandRequest| async move {
+    Ok(Answer::refresh().with_message("Renamed", "success"))
+})
+```
+
+- The request is `CommandRequest`: `screen` (the page's id), `section`, `item` (exactly as the app
+  sent it) and `params` (the action's params).
+- The answer is the SDUI Answer (wire version 9): what the app shows, sets, replaces, refreshes, opens
+  or closes. Its fields are `errors`, `set`, `replace`, `refresh`, `go`, `close`, `message` and `tone`.
+  `Answer::refresh()` (`{"refresh": true}`) says there is nothing more; `Answer::errors([("name", "is taken")])` keeps a form open.
+- A form with wrong fields answers 200 with `errors`, a field name to a message, which keeps the form
+  open. A Problem is only for a failure.
+- A command the module doesn't have is 404 WM4001, and the app gets that 404.
+
+## Settings sections
+
+- **Every app:** `sdui.json` `settings`. The module describes its settings, and each app draws them
+  with its own controls under Settings → Modules → the module. A `slot` places a page in one of
+  Settings' own places instead.
+- **The web app only:** `integration.json` `web.settings`, for a richer section the module's bundle
+  draws. Describe the same settings in `sdui.json` too, so native apps aren't left without them.
+
+## Item actions
+
+```json
+"extends": { "actions": [
+  { "id": "wittyhello-note", "on": "item", "label": "Add a note", "icon": "list", "run": { "op": "wittyhello.note.add" } },
+  { "id": "wittyhello-all", "on": "library", "label": "Notes in this library", "icon": "list", "run": { "route": "/page/wittyhello" } }
+] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id` | yes | `<module>` or `<module>-…` |
+| `on` | yes | `item`: a title's menu, its page and its card's long press. `library`: a library's menu |
+| `label`, `icon` | label | As for menus |
+| `mediaKinds` | no | Only items of these kinds (`movie`, `episode`, `game`, …). For `item` actions only |
+| `libraryKinds` | no | Only items in, or libraries of, these kinds |
+| `admin` | no | Administrators only |
+| `confirm` | no | A question, at most 200 characters, asked before the action runs. Use it for something that can't be undone |
+| `run` | yes | [What happens](#running-something-run) |
+
+The server hides an action from a profile kept from the module's `feature`. It runs an `op` only
+after checking the item, exactly as for the module's own route.
+
+An action that runs a view (`"run": { "view": "<name>" }`) opens that view with `params` in its `hello`
+answer: `{ "item": "<item id>" }` for `on: "item"`, and `{ "library": "<library id>" }` for
+`on: "library"` (`witty.params.item`, `witty.params.library`). The view checks only what it was
+given: the calls it makes are the person's own, as for any view. See [VIEWS.md](VIEWS.md).
+
+## Home rows
+
+A home row is an `sdui.json` **insert** into the built-in page `home`:
+
+```json
+"inserts": [ { "page": "home", "after": "continue", "section": { "id": "wittyhello-home", "component": "Shelf", "source": { "type": "wittyhello.recent" } } } ]
+```
+
+It is an ordinary section afterwards. A profile can move it or hide it, and an administrator who
+replaced Home with their own page doesn't get it (`docs/SDUI-MODULES.md`, Inserts).
+
+## Player controls
+
+```json
+"extends": { "playerControls": [
+  { "id": "wittyhello-bookmark", "label": "Bookmark this moment", "icon": "star", "place": "bar", "mediaKinds": ["movie", "episode"], "run": { "op": "wittyhello.bookmark" } }
+] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id`, `label`, `icon` | id, label | As for actions. A control on the `bar` needs an icon: it is drawn as one, with the label as its accessible name and tooltip |
+| `place` | yes | `bar`: the player's own row of buttons. `menu`: the player's menu, or the remote's menu button |
+| `mediaKinds` | no | Only while playing these kinds |
+| `admin` | no | Administrators only |
+| `run` | yes | An `op` or a `page`, never a `route`: a control doesn't leave the player. An op's request carries `{"at": seconds}` |
+
+## Background jobs
+
+```json
+"extends": { "jobs": [ { "id": "wittyhello-tidy", "label": "Tidy notes on removed titles", "every": "24h", "atStart": true, "time": "10m" } ] }
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `id`, `label` | yes | The label is shown in Tasks, at most 60 characters |
+| `every` | no | How often it runs, from `1m` to `168h`. Left out, it runs only at start or when an administrator runs it from Tasks |
+| `atStart` | no | Run once soon after the server starts or the module is turned on |
+| `time` | no | The longest a run may take before the server stops it: `1s` to `24h`, `1h` when left out |
+
+The server's job runner owns the schedule:
+
+- It calls the module's service with `job.run` (`wittymodule.CallJobRun`), giving `JobArgs`: the id,
+  and why it runs (`schedule`, `start` or `admin`).
+- It never runs two of one job at once, and doesn't run jobs while the module is off.
+- It shows each run in Tasks.
+- A job reports its progress through the host API's `Task`. An error it returns is shown in Tasks.
+
+In Go, answer jobs with `service.Config.Jobs`, a map from job id to function.
+
+### Resting while people watch
+
+A long background check (a crawl, a damage scan of a disc library) should not take the drive or the
+processor from playback. Read `getActivity` (`GET /v1/activity`, no capability) once at start: it
+answers `{playing}`, the number of active play sessions on the server. Then subscribe to the event
+`activity.changed` (`"events": {"subscribe": ["activity.changed"]}`, also no capability), whose data
+is `{playing}` too. The host sends it only when the count goes from 0 to more than 0 or from more than
+0 to 0, so a module that rests while `playing > 0` and carries on at 0 costs nothing when idle. It
+says how many, never who or what. In `witty-host`, `Options::playing(n)` sets the starting count and
+`WittyHost::set_playing(n)` changes it; the host counts only what a test sets, not its own sessions.
+
+## API routes
+
+`witty.json` `routes`, an OpenAPI 3.1 document. The server mounts each route at
+`/api/v2/modules/<id>/<path>`. The server answers two paths there itself, so a route can't start
+with them (`witty check` says WM1032): `files/`, the files `witty.json` declares (`extends.*` files and
+asset folders, such as a module's own pictures), and `settings/`, the module's settings pages.
+A playback the host starts for a module is at `/api/v2/playbacks/<session>/index.m3u8`, and a still
+at `/api/v2/stills/<id>.jpg`. Before the module hears of a request, the server checks:
+
+- who may call it (`auth`);
+- the profile's feature and screen time;
+- the item;
+- body size and time limits.
+
+See `docs/MODULES-API5.md` in WittyMediaServer.
+
+### Which process answers a route: `x-witty-process`
+
+A route is answered by the main process unless its operation says `"x-witty-process": "<name>"`, a
+process in the manifest. The host starts that process on the first call (with `run: on-demand`) and
+stops it when idle, each with its own limits and permissions. Use it for work that needs much more
+memory or another program now and then, so the main process stays small: a disc's Java menus in a
+process of 800 MB while the main one holds 96 MB. A name the manifest doesn't have is WM1005.
+
+### A process that waits for an administrator: `optIn`
+
+A process that does work only an optional permission allows says `"optIn": "<capability>"`, the
+capability of one of the module's `permissions` that says `optional: true`, and lists it in its own
+`permissions`. The host never starts the process while an administrator has refused that
+permission: a call routed to it, or a socket opened to it, is refused with 403 and WM2003. `witty
+test` doesn't count its memory in the module's low-end budget (still holding it to its own
+`limits.memory`). The reason an administrator reads at consent is the permission's own `why`. It
+can't be `run: always`. Anything else is WM1031.
+
+### The device behind a call: `RequestContext.device`
+
+A call made for an app's session carries `device: {kind, platform}` in its context, which a handler reads as `cx.device()`: `kind` is `tv`, `phone`, `tablet`, `desktop` or `web` (the words of a view's `hello.device`, as `platform` is of its `hello.platform`), and `platform` is `ios` (an iPad too: its kind is `tablet`), `tvos`, `macos`, `android`, `androidtv`, `windows`, `linux` or `web`. It is absent for jobs, events and the host's own calls, so a handler must cope without it.
+
+### A socket from one process to another: `openSocket`
+
+A route that says `"x-witty-socket": true` and `"x-witty-process": "<name>"` is also a socket one
+process of the module can open to another, such as a main process and an on-demand Java process
+that talk both ways. The Host API's `GET /v1/sockets/{operationId}` is a WebSocket upgrade (a
+handshake must be a GET), and in the Rust SDK it is
+
+```rust
+use witty::HostSockets;
+let mut s = cx.host_as_module().socket("bdj-link", &[("id", "7")], &[("x", "1")]).await?;
+s.send("hello").await?;
+let reply = s.recv().await;
+```
+
+- The route's path and query go in the `witty-socket` header (base64url JSON, the same as a view's
+  socket); the SDK sets it. The host relays to the process that answers the route, starting it when
+  it isn't running (`Process::acquire`); an open socket keeps it from an idle stop.
+- It answers in the other process like a view's socket, in `Module::socket`.
+- Only the module's own processes may call it, with their own token. A socket to the calling
+  process itself, and a route that isn't an `x-witty-socket` GET route, are 400 and WM3002; an
+  operation the module doesn't have is 404 and WM3007; a process that won't open it is 502 and WM3005.
+- It is held to the limits of a view's socket: messages of 1 MB (WM5008), 30 quiet seconds with
+  pings (WM5009), 64 open at once (WM5007).
+
+### Who may call a route: `x-witty-auth`
+
+In a module API 7 routes document every operation says `x-witty-auth`, and it is one of four
+words, nothing else:
+
+| Value | Who |
+|---|---|
+| `user` | anyone signed in |
+| `admin` | administrators |
+| `ticket` | whoever holds a ticket the module got from `createTicket` |
+| `host` | the host itself, in-process, for its own reads (see below) |
+
+There is no `public` and no `adult`. A route only an adult may use is a `user` route whose handler
+looks at `Person.profile` (and `limits`) in `Cx::person()` and answers 403 itself; the server's
+profile rules for items and screen time are asked with `itemsAllowed` and `startSession`.
+`witty check` refuses a route without one of the four (WM3011).
+
+A `host` route is called only by the host, for the host's own feature reads. The server never
+mounts it at `/api/v2/modules/<id>/`, so apps and sessions can't reach it (to a person or a
+ticket it is 404, as if absent), and it needs no ticket. It can't be a socket (WM1017), a player's
+`stream` (WM1020) or be tried by `witty test` (`routes.answer` says "is for the host only, so it
+isn't tried here"). Its use: a module that provides a shared feature gives the host a byte route,
+and a module that uses the feature has the host read it in a transcode (below).
+
+### Transcode from a feature provider's route
+
+The Host API's `transcode` takes one more source besides `item`, `input`, `route`, `playout` and
+`stream`: `feature: {"name": "example.weather", "route": "/stream/3"}`.
+
+- `name` is a feature the calling module lists in `uses` (and has `features.use`); otherwise 403
+  WM2003. No module that provides it is 404.
+- `route` is a path of the provider's own routes: it starts with `/`, is at most 512 characters,
+  and has no query and no `..` segment (400 WM3002). The route isn't there is 404.
+- The host picks the provider as feature calls do and reads that route with GET as an MPEG-TS
+  input. A route marked `x-witty-auth: "host"` is allowed (that is what it is for), and so are routes
+  of other kinds. There is no ticket to pass.
+- Ending the session (or its idle end) ends the read. It goes with `live` and the HLS or file
+  outputs like `route`, and records like `stream`: an `mpegts` output to `data:` or
+  `folder:<setting>/…`, with `append`, and not with `live`. It never goes with `still`.
+
+WittyHost: `Options::provide_route(feature, route, bytes)` fakes the provider's route (the feature
+has to be faked with `provide` too), and `WittyHost::session_feature_read(session)` gives the
+`FeatureRead { feature, route, bytes }` a session reads, or nothing once it ended.
+
+### Setup steps: order, new versions, skipping
+
+An `extends.setup` entry may also say:
+
+- `after: "<step id>"`, the step it comes after (`witty check` says WM1022 for an id that isn't another step of the list). A step with no `after` is where it is listed.
+- `version: 2`, a whole number from 1. When the module raises it, the server shows the step **again**, even to an administrator who finished it before.
+- `later: "In Settings, under Connections."`, at most 80 characters: what an administrator is told when they skip the step for now.
+
+### Settings pages, groups and addresses
+
+The server draws a module's settings. The manifest says how they are laid out; the module draws nothing.
+
+- `settingsPages: [{ id, title, after?, keywords?, notes? }]`, at most 4. `after` is the id of one of the server's own pages or sections it comes after; `keywords` (at most 16 words) are what the server's settings search finds it by; `notes` (at most 4 of `{ label, text }`) are drawn at the top.
+- A property of the settings schema says `"x-witty-page": "<page id>"`. One without goes on the **first page**. An id that isn't in `settingsPages` is WM1023, and two pages with one id is WM1008.
+- A property may say `"x-witty-group": "Playback"` (1 to 60 characters, WM1025 otherwise). Groups are drawn in the order they first appear, **inside the property's page**.
+- `"format": "uri", "x-witty-egress": true` on a **server** setting (never one with `x-witty-scope: person`, WM1024) lets the module reach **the host of the address an administrator saves there** through the egress proxy, in addition to `network.hosts`; it needs the `network` capability. The server shows it at install as "addresses an administrator types". `witty_hostkit::egress::Allowed::for_module(hosts, any, lan, typed)` builds the allowlist from them: a typed name is allowed for its host only, and a **private address is refused unless the module has `network.listen.lan`** (never this computer or the link-local range).
+- `declares.logTopics` is `[{ id, label, description? }]`; a string is no longer a topic.
+- `extends.scan.extensions` may list up to 256 endings.
+
+### The visualizer's files
+
+`extends.visualizer: { effects, library, transitions, palettes }` names files or folders of the package (each optional, at least one). `witty check` makes sure they exist (WM1004), `witty pack` includes them, and the host serves them to the apps as module assets. What is in them is the visualizer's own format, not the SDK's.
+
+### Players that go on after their view closes
+
+An `extends.players` entry opens a view for media kinds. Add `stream: "<operationId>"` and the app's own player plays the media itself, so playback **goes on when the view closes**:
+
+```json
+"extends": { "players": [ { "mediaKinds": ["video"], "view": "player", "stream": "streamItem" } ] }
+```
+
+- The operation is a GET route of the module with `x-witty-auth` `user` or `ticket` that takes the `item` (a query parameter, or in its path) and answers a `Range` as a file does. `witty check` says WM1007 for a route that isn't there and WM1020 for one that isn't such a GET route.
+- While the view is open it is the player's screen (it may show controls, lyrics or a queue). `witty.play(item)` in a view **hands the item over** to the app's player, which plays from that route. A player with no `stream` is only its view, and playback stops when the view closes.
+- WittyHost and WittyStudio show which route each player would use (Studio's Players section).
+
+### Tickets, for players that can't sign in
+
+A player fetching an HLS playlist and its segments carries no sign-in. The module marks the
+routes that serve them `"x-witty-auth": "ticket"`, and when it hands out an address it asks the host
+for a ticket first:
+
+```
+POST /v1/tickets   {"path": "/hls/news", "ttl": 3600}      (no capability needed)
+→ 201              {"ticket": "wtk_…", "query": "ticket=wtk_…"}
+```
+
+The module puts `?ticket=…` (or `&`, after another query) on the playlist address and on every
+segment address in the playlist. The host checks the ticket on `ticket` routes: made by this host
+for this module, the request path is `path` or below it (`/hls/news` and `/hls/news/seg-1.ts`, not
+`/hls/newsroom` and not anything with `..`), and `ttl` (1 second to 6 hours) hasn't run out. The ticket
+is for a path prefix, not for one route, so one ticket serves a playlist and all its segments.
+`person`, when given, is who the route then acts for (its `Cx::person()` and its host calls); it can
+only be the person the call itself acts for, and a call that acts for nobody (a job, an event) may
+name any person of the server.
+
+### Streaming and Range
+
+A module's route may stream its answer, honour `Range` and answer `206 Partial Content` with
+`Content-Range`, and the host passes the request headers (`Range`, `If-Range`) and the answer
+(status, `Content-Range`, `Accept-Ranges`, `Content-Type`, the stream itself) on unchanged. The
+host never buffers a whole answer, so a route can serve a large file or a playlist that grows. The
+host adds only `X-Content-Type-Options: nosniff` and removes what is between it and the caller
+(cookies, `Authorization` and `Witty-*` headers). A body that is JSON is limited to 8 MB in both
+directions; a stream isn't.
+
+### Reading a file the scan asked about: `readScanFile`
+
+A module that identifies scanned files (`scanIdentify`) is sent a library, a path and a size, and often
+needs the file's first bytes to say what it is (a header, a disc's volume label). It reads them with
+`GET /v1/scan/files?library=<id>&path=<path>` (`readScanFile`, capability `media.read`); in Rust,
+`cx.host().read_scan_file(&ReadScanFileParams { library, path, range }, HeaderMap::new())`, which gives
+the response: its body is the bytes, and its `Content-Range` says which were given.
+
+- **`Range` is required**, as `bytes=a-b` or `bytes=a-`. The answer is `206` with `Content-Range` and
+  `application/octet-stream`, at most 1 MiB a call: a longer range is cut to 1 MiB and `Content-Range`
+  says what was given, so a module reads on from the next byte. No `Range`, or one that can't be read
+  (a suffix range, several ranges, an end before the start), is 400 with WM3002; a start at or past
+  the end of the file is 416.
+- **Only what the module was asked about**: a path the host sent to this module's `scanIdentify` in the
+  last 10 minutes, in that library. Also a plain file directly in the same folder as such a path, found by its name
+  (the `.bin` a `.cue` names, the `.img` and `.sub` beside a `.ccd`): give `path` with the sent file's folder in
+  front. A file in a subfolder, `..` and another folder's file are refused, and the window is the sent file's: a
+  sibling of a file sent 11 minutes ago is 404. A name with no exact match finds the one file beside it whose name differs only in ASCII case (`FILM.BIN` for `film.bin`), and none when two do. A claim's `Identified.files` is matched the same way: list the names as the sheet spells them, and the item gets the real names. Anything else (an unknown library, a path never sent, one sent more
+  than 10 minutes ago, `..`) is 404 with WM4001, so the answer tells a module nothing about what
+  else is on the server.
+- `witty-host` has `h.scan_identify(library, kind, &[(path, bytes)])`, which asks the module as the
+  server does and lets it read those files, `h.scan_folder_file(library, path, bytes)`, which puts a file beside them
+  without sending it, and `h.advance(duration)`, which moves the clock on to try
+  the 10 minutes.
+
+## Shared features
+
+A module can offer a feature through the host for other modules to use: a channel guide, a
+picture-in-picture player, a credits finder. It has a declared name and version. Another module
+uses it by name and version range, and never imports the offering module's code or calls its routes
+directly.
+
+```json
+"provides": [ { "name": "hello.notes", "version": "1.0.0", "calls": ["count"], "label": "Notes on titles" } ],
+"uses":     [ { "name": "tv.guide", "range": ">=1.0.0 <2.0.0", "optional": true } ]
+```
+
+**Offering one (`provides`)**
+
+| Field | Required | What it is |
+|---|---|---|
+| `name` | yes | Dotted lower case: `tv.guide`, `player.pip`, `disc.playback`. The first part names the area, not the module, so another module can offer a replacement |
+| `version` | yes | The contract's semantic version. A change that breaks callers raises the major |
+| `calls` | for a service | The calls it answers. The service answers `feature.call` (`wittymodule.CallFeature`) with a `FeatureCall`; in Go, `service.Config.Features` |
+| `web` | for a web part | The module's web bundle registers the feature for other bundles (`register(host)` returns `features`, and `host.features.get(name)` finds it) |
+| `label` | no | What the store shows |
+
+**Using one (`uses`)**
+
+| Field | Required | What it is |
+|---|---|---|
+| `name` | yes | The feature |
+| `range` | yes | The versions the module works with: one or two comparisons of full versions, `">=1.2.0 <2.0.0"` |
+| `optional` | no | The module runs without it. Otherwise the server doesn't turn the module on until a module offering the feature, in range, is in use, and the store offers to add one |
+
+**The rules the registry keeps**
+
+- **One provider per name.** A second module offering the same name can't be turned on while the
+  first is. The administrator chooses which one to keep, and the store says so.
+- **Calls go through the host:** `POST /host/v1/features/{name}/{call}` (`host.Client.CallFeature`).
+  The server checks the caller lists the feature in `uses`, and that the version in use is in the
+  caller's range. It then passes the call to the provider, with who is calling and the person it is
+  for.
+- **The provider checks the person's access with the host.** It never takes the caller's word: the
+  caller is another module.
+- **Asking first.** `GET /host/v1/features/{name}` (`host.Client.Feature`) says whether a feature is
+  there, at what version and from which module. An optional feature that isn't there is
+  `host.ErrNoFeature`.
+- **Everyone can see it.** Administrators see every feature in use and who offers it at
+  `GET /api/v2/features`, and the store shows each module's `provides` and `uses`.
+
+### The contract of a shared feature
+
+`provides[].contract` names a file in the package in the form of
+[`schemas/7/feature.json`](../schemas/7/feature.json) (`witty schema feature` prints it): the
+feature's `name` and `version` (the same as `provides` says), its `calls` and its `events`.
+
+```json
+{
+  "name": "example.echo", "version": "1.0.0",
+  "calls": [ { "name": "echo", "request": { "type": "object", … }, "response": { "type": "object", … },
+               "examples": [ { "request": { "text": "hi" }, "response": { "text": "hi", "length": 2 } } ] } ],
+  "events": [ { "type": "echoed", "data": { … } } ]
+}
+```
+
+A request and an answer are JSON Schemas, and every call has at least one example. The contract is
+a file of its own so that the module that provides a feature and the modules that use it can both
+copy it; a small one for tests is [`schemas/7/features/example.echo.json`](../schemas/7/features/example.echo.json).
+
+- **`witty check`** reads the contract: its form, that each schema is a schema, that call names are
+  unique, that every example fits its schemas, and that its name and version are the `provides`'
+  (WM3010).
+- **`witty test`** (`features.answer`) calls the module with every example's request and checks the
+  answer against the call's response schema, so a module that provides a feature must answer every
+  call.
+- **WittyHost** checks `callFeature` against it: a call the contract doesn't have is 404, a request
+  that doesn't fit is 400, and an answer that doesn't fit is 502 (WM3006).
+
+### Events of a feature
+
+A feature's contract lists the `events` its provider sends, each with a `type` (lowercase words
+joined by hyphens, such as `channels-changed`) and the JSON Schema of its `data`.
+
+- **The provider emits the contract's `type`**, with `emitEvent` (`events.emit`): `{"type": "channels-changed", "data": {…}}`.
+  It needs no `events.emit` entry in its manifest, because the contract is the declaration. The host
+  checks the data against the contract. A type the contract doesn't have is refused with 400.
+- **The host delivers it as `<feature>.<type>`**, such as `tv.tuner.channels-changed`, to every module
+  that subscribes to that name in `events.subscribe`, and to the provider itself if it subscribes.
+  A feature's name has two to four parts and a type one, so the name tells which is which. A
+  module's own events are `<module>.<type>`, and the host's are in the Host API's webhooks.
+- **A module subscribes only to features it uses.** `witty check` refuses a subscription to
+  `<feature>.<type>` when the feature is neither in the module's `uses` nor in its `provides`
+  (WM1026). Each part of an event name is lowercase letters, digits and hyphens, and starts with a
+  letter. WittyHost records the event with its qualified type.
+
+## How every app draws them
+
+The server resolves the extension points for each person, so an app holds no code for any one
+module:
+
+- `GET /api/v2/extensions` returns the menus, actions and player controls this profile may see,
+  from the modules in use and turned on. Each comes with `module`, `id`, `label`, `icon`, where it
+  goes, its filters and its `run`.
+- An app draws each one with its own components, the same way on every platform. It filters
+  actions by the item's kind and library kind, and controls by what is playing.
+- When chosen:
+  - `op`: `POST /api/v2/extensions/run`, with `{module, id, item?, at?}`;
+  - `page`: open the module's page;
+  - `route`: go there, or hide the entry if the app can't.
+- An app that doesn't know an extension point leaves it out. The server's `ext` version says which
+  points there are.
+
+## Rules every extension point follows
+
+1. **Ids are the module's.** Every id is `<module>` or `<module>-…`, and unique within its kind of
+   extension point.
+2. **Words are plain text.** One line, with no hidden characters, within the stated length. They are
+   shown as written, and a module translates them itself in its own `i18n`.
+3. **Icons come from the host's set**, so every app draws the same picture.
+4. **The person's access is the server's to check:**
+   - an entry for administrators is never sent to anyone else;
+   - a profile kept from the module's `feature` sees none of its entries;
+   - an op is checked like the module's own route.
+5. **Nothing is private.** There is no field, hook or code path for one particular module. What one
+   module needs, any module can use, and it is documented here.
+6. **Missing means hidden, never broken.** While a module is off or absent, everything it added
+   disappears, and a module that `uses` it without `optional` is turned off with the reason.

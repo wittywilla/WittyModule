@@ -78,6 +78,40 @@ type Config struct {
 	// Scan answers the scan hooks its integration.json's scan part says it answers. They are
 	// calls on the service (Call), so they can overlap and end when the server stops a scan.
 	Scan *ScanHooks
+
+	// Jobs runs the background jobs its integration.json lists (extends.jobs, module API 7), by
+	// job id. The server's job runner calls them (wittymodule.CallJobRun): on their schedule, at
+	// start, or when an administrator runs one from Tasks. Report progress with the host API's
+	// Task; an error is shown in Tasks.
+	Jobs map[string]func(ctx context.Context, a wittymodule.JobArgs) error
+	// Features answers calls on the shared features it offers (provides), by feature name. The
+	// server passes another module's call (wittymodule.CallFeature) only once it has checked the
+	// caller uses the feature at a version this one is in.
+	Features map[string]func(ctx context.Context, c wittymodule.FeatureCall) (json.RawMessage, error)
+}
+
+// extendHandlers adds the jobs and shared features to a service's calls.
+func (c *Config) extendHandlers(to map[string]Handler) {
+	if len(c.Jobs) > 0 {
+		jobs := c.Jobs
+		to[wittymodule.CallJobRun] = scanHandler(func(ctx context.Context, a wittymodule.JobArgs) (struct{}, error) {
+			f := jobs[a.ID]
+			if f == nil {
+				return struct{}{}, &wittymodule.CallError{Code: "unknown-job", Message: fmt.Sprintf("this version has no job %q", a.ID)}
+			}
+			return struct{}{}, f(ctx, a)
+		})
+	}
+	if len(c.Features) > 0 {
+		feats := c.Features
+		to[wittymodule.CallFeature] = scanHandler(func(ctx context.Context, fc wittymodule.FeatureCall) (json.RawMessage, error) {
+			f := feats[fc.Name]
+			if f == nil {
+				return nil, &wittymodule.CallError{Code: "unknown-feature", Message: fmt.Sprintf("this version doesn't offer %q", fc.Name)}
+			}
+			return f(ctx, fc)
+		})
+	}
 }
 
 // ScanHooks answer a server's scan of a library of a kind the module owns (wittymodule.ScanPart).
@@ -208,6 +242,14 @@ func helperCalls(c Config, started *Started) func(method string, params json.Raw
 }
 
 func listen(c Config) (*Started, error) {
+	if len(c.Jobs) > 0 || len(c.Features) > 0 {
+		handlers := make(map[string]Handler, len(c.Handlers)+2)
+		for k, v := range c.Handlers {
+			handlers[k] = v
+		}
+		c.extendHandlers(handlers)
+		c.Handlers = handlers
+	}
 	if c.Scan != nil {
 		handlers := make(map[string]Handler, len(c.Handlers)+3)
 		for k, v := range c.Handlers {

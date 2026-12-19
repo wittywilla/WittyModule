@@ -4,6 +4,7 @@
 package main
 
 import (
+	"github.com/wittywilla/wittymodule"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ func withManifest(t *testing.T, dir string, edit func(string) string) {
 // Every problem is listed, one line each, located by file and field or JSON path.
 func TestCheckListsEveryProblemWhereItIs(t *testing.T) {
 	ui := strings.Replace(smallUI, `"theme":{"scope":"wittyx"}`, `"theme":{"scope":"wittytv","tokens":{"accent":"red"}}`, 1)
-	dir := webModule(t, 6, ui)
+	dir := webModule(t, wittymodule.API, ui)
 	withManifest(t, dir, func(s string) string {
 		s = strings.Replace(s, `"maxServer":"0.9.x","status":"stable"`, `"maxServer":"0.y.x","permissions":["network","root"],"status":"done"`, 1)
 		return strings.Replace(s, `"name":"X"`, `"name":""`, 1)
@@ -63,19 +64,19 @@ func TestCheckListsEveryProblemWhereItIs(t *testing.T) {
 }
 
 func TestCheckLocatesTheFolderTheSDUIAndTheRange(t *testing.T) {
-	dir := webModule(t, 6, "")
+	dir := webModule(t, wittymodule.API, "")
 	problems, _ := inspect(dir, "")
 	if len(problems) != 1 || !strings.HasPrefix(problems[0], filepath.Join(dir, "sdui.json")+": it has no sdui.json") {
 		t.Errorf("no sdui.json: %v", problems)
 	}
 
-	dir = webModule(t, 6, `{"format":"wittymodule-sdui","formatVersion":1,"module":"wittyx","catalog":2,"theme":{"scope":"wittyx"},"script":"x"}`)
+	dir = webModule(t, wittymodule.API, `{"format":"wittymodule-sdui","formatVersion":1,"module":"wittyx","catalog":2,"theme":{"scope":"wittyx"},"script":"x"}`)
 	problems, _ = inspect(dir, "")
 	if len(problems) != 1 || !strings.HasPrefix(problems[0], filepath.Join(dir, "sdui.json")+": can't be read: ") {
 		t.Errorf("unknown field: %v", problems)
 	}
 
-	dir = webModule(t, 6, smallUI)
+	dir = webModule(t, wittymodule.API, smallUI)
 	for server, field := range map[string]string{"0.8.5-alpha": "minServer", "0.10.0": "maxServer", "dev": ""} {
 		problems, _ = inspect(dir, server)
 		want := filepath.Join(dir, "module.json") + ": "
@@ -86,7 +87,7 @@ func TestCheckLocatesTheFolderTheSDUIAndTheRange(t *testing.T) {
 			t.Errorf("server %s: %v", server, problems)
 		}
 	}
-	if problems, _ := inspect(dir, "0.9.1"); len(problems) != 0 {
+	if problems, _ := inspect(dir, "0.9.6-alpha"); len(problems) != 0 {
 		t.Errorf("in range: %v", problems)
 	}
 
@@ -98,7 +99,7 @@ func TestCheckLocatesTheFolderTheSDUIAndTheRange(t *testing.T) {
 // An unfinished module passes, with a warning naming its status and note.
 func TestCheckWarnsOfAnUnfinishedModule(t *testing.T) {
 	for _, status := range []string{"experimental", "incomplete"} {
-		dir := webModule(t, 6, smallUI)
+		dir := webModule(t, wittymodule.API, smallUI)
 		withManifest(t, dir, func(s string) string {
 			return strings.Replace(s, `"status":"stable"`, `"status":"`+status+`","statusNote":"No settings page yet."`, 1)
 		})
@@ -114,7 +115,7 @@ func TestCheckWarnsOfAnUnfinishedModule(t *testing.T) {
 		}
 	}
 	// One with no note doesn't pass: the note is what the warning is made of.
-	dir := webModule(t, 6, smallUI)
+	dir := webModule(t, wittymodule.API, smallUI)
 	withManifest(t, dir, func(s string) string {
 		return strings.Replace(s, `"status":"stable"`, `"status":"incomplete"`, 1)
 	})
@@ -122,11 +123,18 @@ func TestCheckWarnsOfAnUnfinishedModule(t *testing.T) {
 		t.Errorf("no note: %v", problems)
 	}
 	// Beta and stable are nothing to warn of.
-	dir = webModule(t, 6, smallUI)
+	dir = webModule(t, wittymodule.API, smallUI)
 	withManifest(t, dir, func(s string) string {
 		return strings.Replace(s, `"status":"stable"`, `"status":"beta"`, 1)
 	})
 	if problems, warnings := inspect(dir, ""); len(problems)+len(warnings) != 0 {
 		t.Errorf("beta: %v %v", problems, warnings)
+	}
+}
+
+// The template module passes `wittymodule check` as it is: what anyone copies to start a module.
+func TestCheckPassesTheTemplate(t *testing.T) {
+	if problems, _ := inspect(filepath.Join("..", "..", "template", "wittyhello"), wittymodule.FirstServer); len(problems) != 0 {
+		t.Fatalf("the template module has problems:\n%s", strings.Join(problems, "\n"))
 	}
 }

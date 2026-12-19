@@ -3,6 +3,51 @@
 What changed in WittyModule, newest first. What changed before it had a repository of its own is in the
 [WittyMediaServer changelog](https://github.com/wittywilla/WittyMediaServer/blob/master/CHANGELOG.md).
 
+## 0.10.0-alpha (not released)
+
+- A module's page command answers `witty::Answer` (the SDUI Answer, with `Answer::refresh()`, `errors(..)`, `message(..)`, `go(..)` and the rest) and not a raw map; `WittyHost::command` returns it typed, and refuses a body that isn't one.
+- witty-gen's client API server output is a thin router: one non-generic `rt::router(Vec<rt::Route>)` and an `rt::on(op, &host, closure)` per operation, whose one boxed future reads the body, calls the trait and writes the answer. The server's `rt` gives `Route`, `on`, `router` and `Answering`; `S` no longer needs `Clone`.
+- A claim's `Identified.files` names are matched as readScanFile's siblings are (exact, then the one ASCII-case match); the item lists the real names.
+- **WittyScreens, the SDK for screens** ([docs/screens](docs/screens/README.md)), in Rust. It replaces `sdui/` and `kit/sdui`.
+  - **SDUI 9.** One version number for the schemas, the catalogue and every document. Unknown fields are refused.
+  - **One layout engine.** `Stage` places everything on a page, so every app that uses it draws the same thing.
+  - **`witty screens`** checks, lints, edits, draws, tests and documents screens. `witty check` checks a module's screens too.
+  - **An editor** with a live phone, tablet, television and desktop, also in WittyStudio.
+  - **A `screens` template** for a module with no program.
+  - A module's command names an operation with `call`, in place of a method and a path.
+  - A module's `theme` can be left out, and has no `scope`: it is always the module's ID.
+- **`readScanFile`** (capability `media.read`): a module that identifies scanned files reads their bytes with `Range`, at most 1 MiB a call, and only a file the host sent to its `scanIdentify` in the last 10 minutes (anything else is 404 with WM4001). `witty-host` gets `scan_identify` and `advance` to test it.
+- **Module API `uiCommand`** (`POST /v1/ui/commands/{command}`, since 7.0): the host forwards an app's page command to the module that owns it and gets an SDUI Answer back (`errors` keeps a form open). Rust: `Module::command` and `WittyHost::command`. An unknown command is 404 WM4001.
+- **`readScanFile` also reads siblings:** a plain file directly in the same folder as a path sent to `scanIdentify` (the data file a disc sheet names), by its name, within that sent file's 10 minutes; no subfolder, no `..`. `witty-host` gets `scan_folder_file` to put one there.
+- **Host API for recordings:**
+  - `putWake` and `deleteWake` (capability `jobs`, at most 64): the host starts the module at a time and sends the event `wake.due`. A wake that came due while the host was off fires at its start.
+  - `putActivity` and `deleteActivity` (capability `jobs`, at most 16): what the module is doing, on the host's Tasks page, until its process stops.
+  - `getActivity` and the event `activity.changed` (no capability): how many play sessions are active, and a message only when that goes between none and some, so a long background check can rest while people watch.
+  - `getFolderSpace`: the free and total bytes of the volume a folder setting is on (`files.read` or `files.write`).
+  - `transcode`: `output.append` goes on at the end of a recording, and `title` chooses a disc's title, in the request and in a playout entry.
+  - New codes WM4022 and WM4023. A call may name several capabilities with `|`, and any of them is enough.
+- **Host API for live TV:**
+  - `changeTranscode` (`PATCH /v1/transcode/{session}`, capability `transcode`): `maxHeight` (144 to 4320) and `maxKbps` (100 to 200000) of a running HLS session, applied at the next segment boundary on the same timeline and playlist. WittyHost keeps them per session (`session_limits`).
+  - `ratingsAllowed` (`POST /v1/ratings/allowed`, capability `users.read`): whether a person's limits allow ratings of `us-tv`, `mpaa` and `age`, as `itemsAllowed` does for items.
+  - `getServer` (`GET /v1/server`): the server's address, name and version, with no capability.
+  - A playout entry's `slate` is an object: `text`, `image` and `next` (title, image and time). It was a path.
+  - A playout entry's audio starts at its video's start.
+  - Feature events: a provider emits its contract's event `type`, and the host delivers it as `<feature>.<type>`. `events.subscribe` names may have hyphens, and `witty check` refuses a subscription to a feature the module doesn't use or provide (WM1026).
+- **Host-only routes and feature sources:** `x-witty-auth: "host"` marks a route only the host calls (never mounted for apps, 404 to a person or ticket; not a socket; `witty test` skips it). `transcode` takes `feature: {name, route}`: the host reads a route of the module that provides the shared feature (named in `uses`) as an MPEG-TS input. WittyHost has `Options::provide_route` and `session_feature_read`.
+- **Fixed:** an update that moved something to another part of the page could lose it.
+
+## 0.6.1-alpha
+
+- **Module API 7: extension points and shared features**, for WittyMediaServer 0.9.5-alpha and newer ([docs/EXTENSION-POINTS.md](docs/EXTENSION-POINTS.md)). `API` and `MinAPI` are 7, and `FirstServer` is `0.9.5-alpha`: `check` refuses an API 6 manifest and a `minServer` before 0.9.5-alpha. Specification 7.0.
+- `integration.json` is format version 2. It adds:
+  - `extends`: menus other than the main one, item and library actions, player controls and background jobs;
+  - `provides` and `uses`: shared features, with a name, a version and a range.
+- A module names a range in `host` for every host feature it uses: `http`, `web`, `host`, and the new `ext` and `features`. It needs nothing else from a server.
+- **The service:** `service.Config.Jobs` answers `job.run`, and `service.Config.Features` answers `feature.call`.
+- **The host API (version 3):** `host.Client.Feature` and `CallFeature`, with `host.ErrNoFeature`.
+- **The template module**, `template/wittyhello`, uses every extension point. Its tests show that a module built only from the public packages passes every check a server makes and answers every call a server makes.
+- The catalogue's integration summary carries `extends`: what a version adds, and which features it offers and uses.
+
 ## 0.6.0
 
 - **Module API 6, for WittyMediaServer 0.9.** `API` and `MinAPI` are 6 and `FirstServer` is `0.9.0-alpha`: `check` refuses an API 5 manifest, a `minServer` before 0.9.0-alpha, and a `maxServer` that stops before it (it says `0.9.x`). From API 6 a manifest and a catalogue version must say their `status`, and `maxServer` is one series, never `0.x`. Modules for 0.8 servers keep their 0.8 line, built with WittyModule 0.5.6. Specification 6.0.

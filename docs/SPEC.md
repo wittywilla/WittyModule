@@ -1,7 +1,8 @@
 # The WittyMediaServer module specification
 
-**Specification 6.0, module API 6.** Written for WittyModule's `wittymodule` package and tool and for
-WittyMediaServer 0.9.0-alpha. A server takes module API 6 only, made for its own series; what API 5 added (`integration.json`,
+**Specification 7.0, module API 7.** Written for WittyModule's `wittymodule` package and tool and for
+WittyMediaServer 0.9.5-alpha. A server takes module API 7 only. The extension points and shared features
+API 7 adds are [EXTENSION-POINTS.md](EXTENSION-POINTS.md); what API 5 added (`integration.json`,
 routes, the host API, the web part's `register`, scan hooks, lifecycle) is WittyMediaServer's
 docs/MODULES-API6.md.
 
@@ -77,7 +78,8 @@ The module API, in short:
 | 3 | Notifications, services, permissions, pages, a helper's part in the browser; nothing of a module compiled into the server | No longer |
 | 4 | `sdui.json` in every installed module; `status` and `statusNote` | No longer |
 | 5 | `integration.json` in every installed module: its routes, web part, data, lifecycle and scan hooks; the host API | 0.8.x |
-| 6 | API 5 made for WittyMediaServer 0.9: the host API is always there, `status` is required, a web bundle reads `--bar-space` and `--sub-bar` (never `--topbar-h`), and `maxServer` is one series such as `0.9.x` | 0.9.0-alpha and later |
+| 6 | API 5 made for WittyMediaServer 0.9: the host API is always there, `status` is required, a web bundle reads `--bar-space` and `--sub-bar` (never `--topbar-h`), and `maxServer` is one series such as `0.9.x` | 0.9.0-alpha to 0.9.4-alpha |
+| 7 | Extension points (`extends`: menus, actions, player controls, jobs) and shared features (`provides`, `uses`); `integration.json` format 2 names a range for every host feature used ([EXTENSION-POINTS.md](EXTENSION-POINTS.md)) | 0.9.5-alpha and later |
 
 A server takes one API, and only a module made for its own series: there is no backwards
 compatibility, and no "made for an older server" ([section 24](#24-older-module-apis)).
@@ -262,8 +264,9 @@ for it **and** the server's list allows it for that module.
 
 | Permission | Opens | Official modules a server allows it today |
 |---|---|---|
-| `network` | Sockets | WittyTuner, WittyPlay, WittyCouch, WittyRigs |
-| `programs` | Starting other programs, such as FFmpeg or its own `programs`; `PATH` in its environment; no memory limit | WittyTuner, WittyPlay, WittyCouch, WittyRigs, WittyBluray |
+| `network` | Network access, only through the host's egress proxy and only to the names in `network.hosts` | WittyTuner, WittyPlay, WittyCouch, WittyRigs |
+| `programs` | Starting the programs it lists, such as FFmpeg; `PATH` in its environment. Children keep the module's box and limits | WittyTuner, WittyPlay, WittyCouch, WittyRigs, WittyBluray |
+| `libraries` | Loading the shared libraries it lists that are installed on this machine, such as a disc library, found with `findLibrary` | WittyBluray |
 | `devices` | This machine's devices: capture cards, tuners, graphics | WittyTuner, WittyPlay |
 | `data` | Writing in a folder of its own, named in `WITTYMODULE_DATA`, and those in `WITTYMODULE_WRITE` | WittyBluray, WittyPlay, WittyCouch, WittyRigs |
 
@@ -272,15 +275,28 @@ A fork, a module from another store, and a module installed with a trust overrid
 explicitly when agreeing to the override ([section 22](#22-overrides)). A permission a server doesn't
 know means the version can't run there, and it is shown with that reason.
 
-Every program runs with a small environment (`GOMEMLIMIT` of 256 MiB, `GOMAXPROCS` of 2), reads
-wherever media is, and is boxed in by what each system offers: on Linux a launcher with no new
-privileges, an address-space limit, Landlock for writes, a seccomp filter on 64-bit systems and
-namespaces where allowed; on Windows a low-integrity token and a job with a 512 MB limit; on macOS
-`sandbox-exec` with a profile written by the server; on FreeBSD resource limits an ordinary account
-can give up for good, and a jail as root. A module asking for `programs`, `devices` or `data` can't
-have namespaces or Windows' low integrity. The server reports the result as `sandbox.level`: `full`,
-`partial`, `limited` or `unconfined`. WittyMediaServer's `docs/MODULE-STORE.md`, "What limits a
-module", has the table for each system; the server's code is the authority.
+Every program runs inside an OS sandbox that the host starts in front of it. The sandbox limits itself
+and then becomes the program, so the program's children inherit the same box. What it allows follows
+the permissions:
+
+- **Network:** none, unless the module has `network`. With it, traffic goes only through the host's
+  egress proxy, which allows only the names in `network.hosts`. Listening on the home network needs
+  `network.listen.lan` with its ports; how Linux hands those ports to a module in an empty network
+  namespace is still to be designed.
+- **Files:** the package is read-only; the data and runtime folders are read-write; folders the
+  administrator picks are read-only.
+- **Child programs:** only the ones listed in `programs`.
+- **Limits:** set by each system.
+
+The table for each system, and what each one can and cannot enforce, is in
+[docs/SANDBOX.md](SANDBOX.md). Where a system lacks a layer, the host says so in its admin screens and
+in `witty doctor`.
+
+**Built and designed.** Only the egress proxy is built. The rest of the sandbox is designed and not
+yet built. A module that starts children of its own (for example with Linux user, network and IPC
+namespaces) should keep confining them, as defence in depth. The SDK's `module-ci` workflow allows
+unprivileged user namespaces on Linux and sets `WITTY_REQUIRE_NAMESPACES=1`, so such a test fails,
+rather than skips, when namespaces are refused.
 
 Rules every module follows whatever it is given: no reaching into the server except through this
 contract; heavy parts load only when used; untrusted files (books, PDFs, disc menus) stay boxed in,
@@ -395,7 +411,7 @@ connections a browser makes straight to it. Its manifest says `delivery: helper`
    "errType": "...", "errData": ...}`. An unknown name answers `code: "unknown-method"`. Values
    cross by their Go field names, including those hidden from JSON (`service.Marshal`).
 5. A module may add routes of its own (`Config.Routes`), such as a stream a browser connects to,
-   reached through the server's proxy under `/api/modules/<id>/...`. The server passes on who is
+   reached through the server's proxy under `/api/v2/modules/<id>/...`. The server passes on who is
    asking in `X-Witty-User` (the account's ID) and `X-Witty-Admin` (`1` for an administrator), after
    removing every `X-Witty-` header, `Authorization` and its own sign-in cookie that a browser sent.
    A request with no `X-Witty-User` didn't come from a signed-in person and should be refused.
@@ -433,8 +449,8 @@ components. A version without one is refused, and one whose
 file fails the server's checks is refused, unless an administrator agrees to run it without its SDUI
 ([section 22](#22-overrides), kind `incomplete`). The full format is WittyMediaServer's
 **`docs/SDUI-MODULES.md`**; the code is `pkg/sdui/module.go` there, and WittyModule's `sdui` package
-carries a copy of the server's validator (`sdui/core`, kept current with
-`kit/sync-sdui-core.sh`), so `sdui.Check` checks exactly as a server does.
+holds the one SDUI library (`sdui/core`), which the server imports from SDUI 9, so `sdui.Check` checks
+exactly as a server does.
 
 **Where it is.** Beside `module.json`: at the root of the repository and of every archive.
 `wittymodule pack` puts it in each one, and it is covered by the checksum list like every file.
@@ -491,7 +507,7 @@ The server trusts nothing in an item: it keeps an item only with an `id` (at mos
 `kind` the source's `yields` lists and a non-blank `title`; it drops items the profile may not see;
 keeps routes only within the app, pictures only on this server under `/api/`, and `playId` and
 `nextId` only for library items the profile may play. A module's own pictures are served from
-`/api/v1/sdui/modules/<id>/images/<name>` (`sdui.ImagePath`).
+`/api/v2/modules/<id>/files/<path>` (`sdui.ImagePath`).
 
 **Writing it.** In Go: `sdui.New`, the `Add…` helpers, `sdui.WriteFile` and a golden test with
 `sdui/sduitest`. For a web bundle: `kit/sdui/` (copied into the module at `sdui/kit/` by
@@ -767,8 +783,8 @@ and key (`wittymodule keygen`). Choosing one replaces that module on a server, a
 treats it as that module.
 
 - Its key is trusted for that one module, and it never updates by itself.
-- It gets **no permissions** and the **strict sandbox**: on Linux no sockets and no changing what's in
-  files, and it doesn't run where that can't be applied (Landlock ABI 3, kernel 6.2, 64-bit).
+- It gets **no permissions** and the **strict sandbox**: no network, the package read-only, writes only
+  in its own data folder, and no child programs. It doesn't run where the sandbox can't be applied in full.
 - No forks where nothing can box them in: a server refuses them on systems without a sandbox for other
   publishers, and whenever `WMS_NO_MODULE_FORKS=1` is set, from the form or a store.
 - **WittyTuner can't be replaced**: nothing outside it could tell whether a fork still refused
@@ -789,7 +805,7 @@ authority (WittyMediaServer `internal/modules`, behind the feature `module-overr
 | `local-file` | Installed from an uploaded file rather than a catalogue | 2 |
 | `custom` | A module ID this server doesn't know | 3 |
 | `untrusted-key` | Validly signed, by a key not trusted for this module (its fingerprint is shown) | 3 |
-| `weak-sandbox` | Another publisher's module on macOS, where `sandbox-exec` is the only box: it must start inside it, strictly, with no fallback | 3 |
+| `weak-sandbox` | Another publisher's module on macOS, where the Seatbelt profile is the only box: it must start inside it, strictly, with no fallback | 3 |
 | `unsigned` | No signature at all | 4 |
 
 **Never overridable**, refused with the reason: a module API other than the server's (6); a version made for an older server than this one;
@@ -853,7 +869,13 @@ For a catalogue: `wittymodule catalog-check [-pub key] catalog.json`, and in Wit
 
 ## 24. Older module APIs
 
-A server takes module API 6 only. A version built for API 1 to 5 is refused at install, even with an
+A server takes module API 7 only, from 0.9.5-alpha. A module moves from API 6 to 7 by building with
+WittyModule 0.6.1-alpha or newer and saying `"api": 7` and `"minServer": "0.9.5-alpha"`. Its `integration.json`
+says `"formatVersion": 2` and names a range in `host` for every host feature it uses. Anything it
+reached through a module-specific host call or another module's routes becomes an extension point or
+a shared feature ([EXTENSION-POINTS.md](EXTENSION-POINTS.md)).
+
+Before 0.9.5-alpha, a server took module API 6 only. A version built for API 1 to 5 is refused at install, even with an
 override, and an installed one is turned off (its data stays) with words saying it needs an update;
 `wittymodule check` refuses its manifest too. A module moves from API 5 to 6 by building with
 WittyModule 0.6.0 and saying `"api": 6`, `"minServer": "0.9.0-alpha"`, `"maxServer": "0.9.x"` and a
@@ -862,6 +884,19 @@ docs/MODULES-API6.md). A service drops any branch for a server with no host API 
 gone), and a web bundle uses `--bar-space` in place of `--topbar-h`.
 
 ## 25. Change log
+
+**7.0** (module API 7, WittyMediaServer 0.9.5-alpha)
+
+- Extension points in `integration.json` `extends`:
+  - `menus`: the account, Add and admin menus;
+  - `actions`: item and library actions;
+  - `playerControls`;
+  - `jobs`: background jobs the server's job runner schedules.
+- Shared features: `provides` (name, version, calls, web) and `uses` (name, range, optional), through the
+  host's registry and the host API's `/features`.
+- `integration.json` format 2. `host` names a range for every host feature used, with the new `ext` and
+  `features`.
+- `minServer` at least `0.9.5-alpha`. A server takes API 7 only.
 
 **6.0** (module API 6, WittyMediaServer 0.9.0-alpha)
 
