@@ -85,7 +85,7 @@ object! {
         limits: Limits,
     }
     /// What a process may use.
-    Limits { memory: String, cpu: Option<f64>, processes: Option<u32>, files: Option<u32>, disk: String, }
+    Limits { memory: String, cpu: Option<f64>, processes: Option<u32>, files: Option<u32>, disk: String, reason: String, }
     /// The module's SDUI documents.
     Ui { documents: Vec<String>, }
     /// A custom view.
@@ -112,9 +112,13 @@ object! {
     /// Work the host schedules.
     Job { id: String, label: String, process: String, every: String, at: String, at_start: bool, timeout: String, by_hand: bool, }
     /// The library kinds the module scans.
-    Scan { library_kinds: Vec<String>, process: String, describe: bool, identify: bool, extensions: Vec<String>, facets: Vec<Facet>, }
+    Scan { library_kinds: Vec<String>, process: String, describe: bool, identify: bool, batch: bool, extensions: Vec<String>, hashes: Vec<String>, facets: Vec<Facet>, }
     /// A question an administrator's diagnostics ask the module.
     Check { id: String, label: String, process: String, }
+    /// Folders or files an administrator may have the module diagnose.
+    Diagnose { process: String, kinds: Vec<DiagnoseKind>, options: String, }
+    /// One kind of folder or file a diagnose takes.
+    DiagnoseKind { name: String, title: String, markers: Vec<String>, extensions: Vec<String>, }
     /// A way to group and filter the library, filled in by the module's `scanDescribe`.
     Facet { id: String, label: String, }
     /// A player or reader: a view for media kinds or file formats.
@@ -127,6 +131,7 @@ object! {
         jobs: Vec<Job>,
         scan: Option<Scan>,
         checks: Vec<Check>,
+        diagnose: Option<Diagnose>,
         players: Vec<Opens>,
         readers: Vec<Opens>,
         setup: Vec<Contribution>,

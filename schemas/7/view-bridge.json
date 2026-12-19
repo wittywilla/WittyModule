@@ -127,7 +127,7 @@
         "module": { "type": "string" },
         "view": { "type": "string" },
         "params": { "type": "object", "description": "What opened the view: an item, a library, a run's arguments. At most 16 KB of JSON. A view opened by an extends.actions entry with run: {view} is given {item} (the entry is on: item) or {library} (on: library): the id of what the person acted on.", "x-witty-max-bytes": 16384 },
-        "person": { "type": "object", "description": "Who is looking: the person's id, name and profile (the profile's name, when it has one), and whether they administer the server.", "required": ["id", "name", "admin"], "properties": { "id": { "type": "integer" }, "name": { "type": "string" }, "profile": { "type": "string" }, "admin": { "type": "boolean" } }, "additionalProperties": false },
+        "person": { "type": "object", "description": "Who is looking: the person's id (a string, as the server's ids are), name and profile (the profile's name, when it has one), and whether they administer the server.", "required": ["id", "name", "admin"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 128 }, "name": { "type": "string" }, "profile": { "type": "string" }, "admin": { "type": "boolean" } }, "additionalProperties": false },
         "device": { "enum": ["tv", "phone", "tablet", "desktop", "web"], "description": "What the view runs on. tv means the app runs as the 10-foot UI, which a remote's keys drive: big targets, focus that moves with the arrow keys, no pointer." },
         "platform": { "enum": ["web", "ios", "tvos", "macos", "android", "androidtv", "windows", "linux"] },
         "theme": { "$ref": "#/$defs/theme" },
@@ -161,9 +161,9 @@
       "additionalProperties": false
     },
     "saveParams": {
-      "description": "Saves a file the view made, for the person looking: a view's frame can't download anything itself. The host asks the person where to put it, or downloads it under this name. The host answers {saved: true}, or {saved: false} when the person said no. data is text or bytes (an ArrayBuffer or a Blob), at most 64 MB: for text, 64 MB of what it is written out as.",
+      "description": "Saves a file for the person looking: a view's frame can't download anything itself. The host asks the person where to put it, or downloads it under this name. The host answers {saved: true}, or {saved: false} when the person said no. The file is either data the view hands over, text or bytes (an ArrayBuffer or a Blob) of at most 64 MB (for text, 64 MB of what it is written out as), or a GET route of the module's own (operationId, with path and query), which the host streams to disk with no size cap and in constant memory, resuming with Range where the route answers it. Give data or operationId, not both.",
       "type": "object",
-      "required": ["name", "type", "data"],
+      "required": ["name", "type"],
       "properties": {
         "name": { "type": "string", "pattern": "^[^/\\\\:*?\"<>|\\u0000-\\u001f]{1,120}$", "description": "The file's name, with no folder, at most 120 characters." },
         "type": { "type": "string", "pattern": "^[a-z]+/[a-z0-9.+-]+(; charset=utf-8)?$", "maxLength": 100, "description": "Its media type, such as text/csv; charset=utf-8." },
@@ -173,8 +173,15 @@
             { "type": "string", "x-witty-max-bytes": 67108864 },
             { "$ref": "#/$defs/binary" }
           ]
-        }
+        },
+        "operationId": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_.]{0,63}$", "description": "A GET route of the module's own that answers the file's bytes, for the person looking, with no size cap. The host streams it to disk as it comes." },
+        "path": { "type": "object", "additionalProperties": { "type": ["string", "integer"] }, "description": "The route's path parameters. With operationId." },
+        "query": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "Its query. With operationId." }
       },
+      "oneOf": [
+        { "required": ["data"], "not": { "anyOf": [{ "required": ["operationId"] }, { "required": ["path"] }, { "required": ["query"] }] } },
+        { "required": ["operationId"], "not": { "required": ["data"] } }
+      ],
       "additionalProperties": false
     },
     "viewParams": {
@@ -247,7 +254,7 @@
     "storageKeysResult": {
       "type": "object",
       "required": ["keys"],
-      "properties": { "keys": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/storageKey" } } },
+      "properties": { "keys": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/$defs/storageKey" } } },
       "additionalProperties": false
     },
     "settingsResult": {
@@ -293,7 +300,7 @@
       "additionalProperties": false
     },
     "imageResult": {
-      "description": "A short-lived address, good for at most 10 minutes, that serves the picture to this view for the person looking, as an <img> source (a <video> source for a motion clip). Ask again when it has run out.",
+      "description": "A signed address, good for up to an hour, that serves the picture to this view for the person looking, as an <img> source (a <video> source for a motion clip). Ask again when it has run out.",
       "type": "object",
       "required": ["url"],
       "properties": { "url": { "type": "string", "format": "uri", "pattern": "^https?://" } },
@@ -329,7 +336,7 @@
       "additionalProperties": false
     },
     "socketResult": {
-      "description": "A short-lived signed address, good for 60 seconds to connect (the open connection then lasts), for this person, view and route. The view opens it with new WebSocket(url): the host passes the messages both ways to the module's process. The view's connect-src allows exactly this address's prefix.",
+      "description": "A short-lived signed address, good for 60 seconds and one connection (the open connection then lasts), for this person, view and route. The view opens it with new WebSocket(url): the host passes the messages both ways to the module's process. The view's connect-src allows exactly this address's prefix.",
       "type": "object",
       "required": ["url"],
       "properties": { "url": { "type": "string", "format": "uri", "pattern": "^wss?://" } },
@@ -347,7 +354,7 @@
       "additionalProperties": false
     },
     "mediaResult": {
-      "description": "A signed address, good for about 10 minutes, for this person, view and route: the host passes the request, with its Range, to the module's route and the answer back as it comes. It is a source for <audio> and <video>, and the view's media-src (and img-src) allow exactly this address's prefix. Ask again when it has run out.",
+      "description": "A signed address, good for up to an hour, for this person, view and route: the host passes the request, with its Range, to the module's route and the answer back as it comes. It is a source for <audio> and <video>, and the view's media-src (and img-src) allow exactly this address's prefix. Ask again when it has run out.",
       "type": "object",
       "required": ["url"],
       "properties": { "url": { "type": "string", "format": "uri", "pattern": "^https?://" } },

@@ -14,9 +14,9 @@ A module needs nothing from a server except what it names:
 A server that offers less refuses the module and says why. An app too old to draw an extension
 point hides it and never breaks.
 
-The template module, [`template/wittyhello`](../template/wittyhello), uses every extension point. Its
-tests show that a module built only from WittyModule's public packages passes every check a server
-makes and answers every call a server makes. To start a new module, copy that folder.
+Start a new module with `witty new <folder>` (`-t service` for one with a program, `-t view` for
+one that is only pages). `witty check` and `witty test` then hold it to every check a server makes
+and every call a server makes.
 
 ## Contents
 
@@ -31,6 +31,10 @@ makes and answers every call a server makes. To start a new module, copy that fo
 - [Home rows](#home-rows)
 - [Player controls](#player-controls)
 - [Background jobs](#background-jobs)
+- [Scans](#scans)
+- [Tasks](#tasks)
+- [Diagnose](#diagnose)
+- [Uploads](#uploads)
 - [API routes](#api-routes)
 - [Shared features](#shared-features)
 - [How every app draws them](#how-every-app-draws-them)
@@ -228,7 +232,7 @@ The server's job runner owns the schedule:
 - It shows each run in Tasks.
 - A job reports its progress through the host API's `Task`. An error it returns is shown in Tasks.
 
-In Go, answer jobs with `service.Config.Jobs`, a map from job id to function.
+In Rust, answer a job with `Module::job(id, |cx, run| async { ... })`.
 
 ### Resting while people watch
 
@@ -241,12 +245,174 @@ is `{playing}` too. The host sends it only when the count goes from 0 to more th
 says how many, never who or what. In `witty-host`, `Options::playing(n)` sets the starting count and
 `WittyHost::set_playing(n)` changes it; the host counts only what a test sets, not its own sessions.
 
+## Scans
+
+A library scan is the server walking a library's folder, asking the module that scans that kind which files are its
+own (`scanIdentify`) and making items. A module can follow a scan, ask how it is going, cancel one, take a folder's
+files at once, ask for their hashes and name the pictures that go with a file.
+
+### Hearing a scan: `scans.read`
+
+The capability `scans.read` (medium risk) lets a module subscribe to two events, besides `library.scan.finished`
+(which needs none). `witty check` says WM2002 for a subscription without it.
+
+| Event | Data | When |
+|---|---|---|
+| `library.scan.started` | `{library, scan}` | A scan of a library started. `scan` is its id. |
+| `library.scan.progress` | `{library, scan, done, found}` | The scan has looked at `done` files and taken in `found` of them as items. At most once a second for each scan. |
+| `library.scan.finished` | `{library, scan?, added?, changed?, removed?}` | The scan ended, or was cancelled. `scan` is the id the other two gave. |
+
+### Asking, and cancelling: `getLibraryScan` and `cancelLibraryScan`
+
+- `GET /v1/libraries/{id}/scan` (capability `library.read`) answers `{running, scan?, done, found, startedAt?}`. With no
+  scan running, `running` is false, `done` and `found` are 0 and `scan` and `startedAt` are left out. An unknown
+  library is 404 with WM4001.
+- `DELETE /v1/libraries/{id}/scan` (capability `library.write`) cancels the running scan, and is 204. It is for a
+  library this module holds or created only: any other is 403 with WM4009. A library with no scan running is 404
+  with WM4001. The scan stops at its next file, keeps what it added, and ends with `library.scan.finished`.
+
+### A folder at a time: `scan.batch`
+
+A module that identifies many small files (a game library) pays for each `scanIdentify` call. With
+`"extends": {"scan": {"identify": true, "batch": true}}` the host sends `POST /v1/scan/identify-batch`
+(`scanIdentifyBatch`) once for each folder, **in place of** `scanIdentify`, with `{library, kind, folder, files}`:
+1 to 512 `Identify` (a larger folder comes in several calls). The module answers `{results}`, one `Identified` for each
+file, in the same order and as many. Any other count is a WM3002 from the host, and none of that call's files is taken
+in. `batch` needs `identify` (WM1034). In Rust, answer it with `Module::scan_identify_batch`; a module that says `batch`
+needs no `Module::identify`.
+
+### Hashes: `scan.hashes`
+
+`"hashes": ["crc32", "md5", "sha1"]` (one to three of them, each once; they need `identify`, WM1035) makes the host send
+`Identify.hashes` with `{crc32?, md5?, sha1?}` of the whole file in lower case hex, only for the files sent to this
+module and only the ones asked for. The host reads a file once and keeps the hashes by its path, size and modified
+time, so a file that hasn't changed isn't read again. A module that looks files up in a catalogue by hash asks for
+the one that catalogue uses.
+
+### Pictures from a claim: `Identified.artwork`
+
+`Identified.artwork` is `{poster?, backdrop?, logo?, thumbnail?}`, each the name of a sibling file in the same
+folder, found as `readScanFile` finds one (the exact name, then the one file that differs only in ASCII case). The host
+takes each in as the item's picture of that kind when it makes the item. A picture an administrator set by hand wins,
+and a name with no file (or two), or a file that can't be read or isn't a PNG, JPEG or WebP of at most 2 MB, is skipped
+without an error.
+
+### Library `.nfo` files: `Library.readNfo`
+
+Every `Library` says `readNfo`: whether an administrator turned on reading the `.nfo` file beside each item for that
+library. It is false until they do.
+
+### In `witty-host`
+
+- `h.scan_started(library)`, `h.scan_progress(library, done, found)` and `h.scan_finished(library)` run a scan the
+  way the server does: they send the three events (progress at most once a second by the host's clock, which
+  `h.advance` moves) and `getLibraryScan` follows them. Each gives a problem for a library that isn't there or has no scan
+  running.
+- `h.scan_identify` sends the files with the manifest's `batch` and `hashes`, refuses an answer of the wrong length, and
+  records the pictures a result names: `h.artwork()`.
+
+## Tasks
+
+A module that does something long (an import, a download, a rebuild) shows it on the server's Tasks page with the
+capability `tasks` (low risk), and an administrator may cancel it from there.
+
+- `POST /v1/tasks` with `{title, detail?, cancellable?}` (title 1 to 80 characters, detail at most 200) is 201 with
+  `{id}`. The task starts running.
+- `PATCH /v1/tasks/{id}` with `{progress?, detail?, state?, result?, report?}` is 204. `progress` is 0 to 1, `state` is
+  `running`, `done`, `failed` or `cancelled` (the last three end the task), and `result` is a line on how it ended, at
+  most 200 characters. `report` is only for a [diagnose](#diagnose). A task that has ended, or that another module
+  made, is 404 with WM4001.
+- **At most 16 open** (running) for a module: a 17th is 429 with WM4033. A task that ended makes room.
+- **Open tasks fail when the module stops**, with the result "the module stopped".
+- **Cancelling:** with `cancellable: true` the page shows a cancel button. When it is used, the host sends the module
+  the event `task.cancelled` with `{id}` (subscribe to it: it needs `tasks` or `diagnose`). The host doesn't end the
+  task: the module stops its work and must still `PATCH` `cancelled` (or `done` or `failed`).
+- `witty-host` has `h.tasks()` (every task with its state), `h.cancel_task(id)` (sends the event, and refuses a task that
+  isn't running or wasn't made `cancellable`) and `h.client_as_module(module, capabilities)` to try another module's
+  tasks.
+
+## Diagnose
+
+An administrator may have a module look at a folder or file and report on it, such as a disc copied to a folder or a
+disc image, from the server's diagnostics. The manifest says what may be picked:
+
+```json
+"extends": { "diagnose": {
+  "kinds": [
+    { "name": "dvd", "title": "DVD folder", "markers": ["VIDEO_TS"] },
+    { "name": "image", "title": "Disc image", "extensions": [".iso"] }
+  ],
+  "options": "diagnose-options.json"
+} }
+```
+
+- **Kinds:** 1 to 32, each with a `name` (sent to the module) and a `title` (what the administrator reads). `markers`
+  are plain names of folders or files directly inside a picked folder (no `/` or `\`, not `.` or `..`), and
+  `extensions` endings such as `.iso` of a picked file. `witty check` says WM1073 for anything else, and WM1008 for a
+  name twice.
+- **`options`:** a JSON Schema file of the choices the administrator makes, in the form of the settings schema (an
+  object with properties). They come in `DiagnoseRequest.options`.
+- **`process`:** the one that answers, the main one when left out.
+- **Capability `diagnose`** (medium): read-only access to the path picked, for that task only. The process that
+  answers needs it among its own permissions, and the module subscribes to `task.cancelled`; `witty check` says
+  WM1072 when either is missing, or when `options` isn't an object with properties.
+
+**How it runs.** The host makes a task on its Tasks page, which can be cancelled, and sends the module API's
+`POST /v1/diagnose` with `{task, kind, path, options}`. The module answers 202 at once, and reports with the
+[task API](#tasks): `PATCH /v1/tasks/{task}` with progress and detail while it works, and last
+`{state: done, report}`, or `failed` with a result. With `diagnose` it may patch only that task. The report is a
+`DiagnoseReport`: `{summary, checks: [{id, title, status: ok|warn|fail, detail?}]}`, a line of 1 to 200 characters
+and at most 500 checks; a task that ends `done` without one, or with a report that doesn't fit, is refused with 400.
+
+- **Cancelling:** the administrator cancels from the Tasks page, and the host sends `task.cancelled` with the task's
+  id. The module stops and patches `{state: cancelled}` **within 10 seconds**; otherwise the host fails the task with
+  WM4060.
+- **Going quiet:** a running diagnose task that gets **no patch for 60 seconds** is failed by the host with WM4060,
+  and any later patch of it is 409 with WM4060. Report progress at least every minute.
+
+In Rust, `Module::diagnose(|cx, req| async { .. })` answers with the `DiagnoseReport`: the runtime answers 202, runs
+the handler after, and ends the task with the report (or failed with the problem, or a report of more than 500
+checks). `cx.task_progress(&req.task, 0.5, "Reading the titles")` reports how far it has got. On `task.cancelled`
+for a diagnose it is running, the runtime stops the handler and patches `cancelled` itself; a module that hears
+`task.cancelled` for its own tasks too still gets the event.
+
+`witty-host` has `h.diagnose(kind, path, options)`, which makes the task, sends the call and waits for the report;
+`h.start_diagnose(..)` and `h.wait_task(id, within)` to do it in steps; and `h.cancel_task(id)`. `Options::durations`
+shortens the 60 and 10 seconds for a test (`diagnose_stall`, `diagnose_cancel`). `witty test` runs
+`diagnose.report` (a temporary folder for each kind, with its markers, or a file with its first ending: done with a
+report within a minute) and `diagnose.cancel` (cancelled at once: ended `cancelled`, or `done` if it was quicker,
+within 10 seconds). It doesn't wait out the 60 seconds on a real module; witty-host's own tests try that with a
+module that stops reporting.
+
+## Uploads
+
+An app may upload a file for an action of a module's page (WittyTV's recordings, say): it sends it to the server,
+`POST /api/v2/uploads?action=<screen>/<name>`, which takes in at most the action's `maxMb`, and the server runs the
+module's command with `params.upload` set to the upload's id.
+
+- **`GET /v1/uploads/{id}`** (`readUpload`) reads it. It needs no capability: holding the id from its own command is
+  the grant. Only the module whose command got the id may read it; for any other, and for an id that is unknown or
+  has expired, it is 404 with WM4001, so a module can't learn what others were sent.
+- The body is **streamed**, with `Content-Type` (what the app said), `Content-Length` and `Accept-Ranges`, and
+  `Range` is honoured (206 with `Content-Range`, 416 for a range that can't be given). The header
+  `witty-upload-name` is the original file name, sanitised (no folders, no control characters, at most 255
+  characters) and percent-encoded as UTF-8.
+- It can be read **until 10 minutes after the command answered**, and never more than **an hour after the upload**.
+  Then the host deletes it.
+- In Rust, `cx.upload(&req)` reads the command's upload, and `client.upload(id)` or `client.upload_part(id, from, to)`
+  any upload the module was given; each gives a `witty::Upload` with its `name`, `content_type` and `length`, and
+  `next().await` for its bytes as they come.
+- `witty-host`: `h.upload(bytes, name, content_type)` keeps a file and gives its id, and `h.command` with
+  `params.upload` (or `h.upload_command(person, name, screen, id)`) gives it to the module. `Options::durations`
+  shortens the 10 minutes and the hour for a test.
+
 ## API routes
 
 `witty.json` `routes`, an OpenAPI 3.1 document. The server mounts each route at
-`/api/v2/modules/<id>/<path>`. The server answers two paths there itself, so a route can't start
+`/api/v2/modules/<id>/<path>`. The server answers four paths there itself, so a route can't start
 with them (`witty check` says WM1032): `files/`, the files `witty.json` declares (`extends.*` files and
-asset folders, such as a module's own pictures), and `settings/`, the module's settings pages.
+asset folders, such as a module's own pictures), `settings/`, the module's settings pages, `views/`,
+the module's views, and `storage/`, what its views keep.
 A playback the host starts for a module is at `/api/v2/playbacks/<session>/index.m3u8`, and a still
 at `/api/v2/stills/<id>.jpg`. Before the module hears of a request, the server checks:
 
@@ -409,8 +575,31 @@ A module's route may stream its answer, honour `Range` and answer `206 Partial C
 (status, `Content-Range`, `Accept-Ranges`, `Content-Type`, the stream itself) on unchanged. The
 host never buffers a whole answer, so a route can serve a large file or a playlist that grows. The
 host adds only `X-Content-Type-Options: nosniff` and removes what is between it and the caller
-(cookies, `Authorization` and `Witty-*` headers). A body that is JSON is limited to 8 MB in both
-directions; a stream isn't.
+(cookies, `Authorization` and `Witty-*` headers).
+
+**Route answers are streamed and have no size cap**, in constant memory: whatever a route answers to an app or a
+view goes through as it comes, with its `Content-Type`, `Content-Length` and, for a 206, `Content-Range`, and the
+caller's `Range` goes to the module. **JSON the host reads itself is capped**: the answers it checks before it uses
+them (a page command's Answer, a source's page, a reader's info and search) at 8 MB, as a JSON body of a Host API or
+Module API call is. A request body of bytes is held to the route's `x-witty-max-body` (1 MB when it says none), or has
+no cap with `"x-witty-body": "stream"`; the module reads either piece by piece with `witty::web::BodyStream`.
+
+### The module's id, and where its routes are
+
+A process is started with `WITTY_MODULE`, the module's id, beside `WITTY_PROCESS`. In Rust, `cx.module_id()` (or
+`witty::module_id()`) gives it, and `witty::routes_base()` gives `/api/v2/modules/<id>`, where the server serves the
+module's routes: a route `/clips/{id}` of the routes document is `{routes_base()}/clips/4` to an app or a view.
+
+### Stopping a stream: `TranscodeRequest.length`
+
+`length` (seconds, more than 0) stops a stream that long after its `start` (or 0): the host ends the playlist at the
+cut with `#EXT-X-ENDLIST`, so a player sees the end there. It goes with `item`, `input` or `media` (a disc title is one
+request with `media`, `start` and `length`), and not with `live`, `playout`, `stream`, `feature`, `route` or `still`.
+witty-host honours it: its made-up playlist stops at the cut.
+
+A disc's titles are named by their ids: `disc.titles[].id` in the item's detail is the module's stable title id (DVD
+title number, Blu-ray playlist number; 0 = main), never a position in the list, and `TranscodeRequest.title` and
+`PlayoutEntry.title` name a title by it.
 
 ### Reading a file the scan asked about: `readScanFile`
 
@@ -455,7 +644,7 @@ directly.
 |---|---|---|
 | `name` | yes | Dotted lower case: `tv.guide`, `player.pip`, `disc.playback`. The first part names the area, not the module, so another module can offer a replacement |
 | `version` | yes | The contract's semantic version. A change that breaks callers raises the major |
-| `calls` | for a service | The calls it answers. The service answers `feature.call` (`wittymodule.CallFeature`) with a `FeatureCall`; in Go, `service.Config.Features` |
+| `calls` | for a service | The calls it answers. The module answers each with `Module::feature(name, call, |cx, request| async { ... })` |
 | `web` | for a web part | The module's web bundle registers the feature for other bundles (`register(host)` returns `features`, and `host.features.get(name)` finds it) |
 | `label` | no | What the store shows |
 
@@ -471,15 +660,15 @@ directly.
 
 - **One provider per name.** A second module offering the same name can't be turned on while the
   first is. The administrator chooses which one to keep, and the store says so.
-- **Calls go through the host:** `POST /host/v1/features/{name}/{call}` (`host.Client.CallFeature`).
+- **Calls go through the host:** `POST /v1/features/{name}/{call}` (`callFeature`, `client.call_feature(name, call, &body)` in Rust).
   The server checks the caller lists the feature in `uses`, and that the version in use is in the
   caller's range. It then passes the call to the provider, with who is calling and the person it is
   for.
 - **The provider checks the person's access with the host.** It never takes the caller's word: the
   caller is another module.
-- **Asking first.** `GET /host/v1/features/{name}` (`host.Client.Feature`) says whether a feature is
+- **Asking first.** `GET /v1/features/{name}` (`getFeature`, `client.get_feature(name)`) says whether a feature is
   there, at what version and from which module. An optional feature that isn't there is
-  `host.ErrNoFeature`.
+  a 404 `Problem`.
 - **Everyone can see it.** Administrators see every feature in use and who offers it at
   `GET /api/v2/features`, and the store shows each module's `provides` and `uses`.
 

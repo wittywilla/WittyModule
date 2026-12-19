@@ -160,6 +160,41 @@
       }
     },
     "/v1/libraries/{id}/scan": {
+      "get": {
+        "operationId": "getLibraryScan",
+        "summary": "Whether a library is being scanned, and how far the scan has got.",
+        "description": "running is false when no scan is going on, and then scan and startedAt are left out. done is how many files the scan has looked at and found how many it has identified as items so far; both are 0 before the first count. An unknown library is 404 with WM4001.",
+        "x-witty-since": "7.0",
+        "tags": [
+          "library"
+        ],
+        "x-witty-capability": "library.read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryScan"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "post": {
         "operationId": "rescanLibrary",
         "summary": "Start a scan of a library.",
@@ -188,6 +223,34 @@
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelLibraryScan",
+        "summary": "Cancel the scan that is running in a library this module holds or created.",
+        "description": "Only for a library this module holds or created: any other is refused with 403 and WM4009. A library with no scan running is 404 with WM4001. The host stops the scan at the next file, keeps what it has already added, and sends library.scan.finished. Success is 204.",
+        "x-witty-since": "7.0",
+        "tags": [
+          "library"
+        ],
+        "x-witty-capability": "library.write",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled."
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -2401,6 +2464,120 @@
           }
         }
       }
+    },
+    "/v1/tasks": {
+      "post": {
+        "operationId": "createTask",
+        "summary": "Show a task on the server's Tasks page, with a cancel button if it can be cancelled.",
+        "description": "The task starts running with no progress. The module keeps it up to date with patchTask and ends it with state done or failed. At most 16 tasks are open (running) at once for a module: the 17th is refused with 429 and WM4033. Tasks that are still open when the module stops become failed. A task with cancellable true shows a cancel button: when an administrator uses it, the host sends the event task.cancelled with the task's id, and the module must still end the task with patchTask.",
+        "x-witty-since": "7.0",
+        "tags": [
+          "jobs"
+        ],
+        "x-witty-capability": "tasks",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskNew"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The task.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskMade"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}": {
+      "patch": {
+        "operationId": "patchTask",
+        "summary": "Change a task: its progress, its line of detail, or end it.",
+        "description": "Only the fields given change. state done, failed or cancelled ends the task, and result is the line the Tasks page keeps to show how it ended. A task that has ended, or one that isn't this module's, is 404 with WM4001, so a module can't learn another's tasks. A diagnose task (extends.diagnose) the host made is the module's to patch with the capability diagnose; it ends with {state: done, report}, or cancelled after task.cancelled. One that has had no patch for 60 seconds is failed by the host with WM4060, and a later patch of it is 409 with WM4060. Success is 204.",
+        "x-witty-since": "7.0",
+        "tags": [
+          "jobs"
+        ],
+        "x-witty-capability": "tasks|diagnose",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/uploads/{id}": {
+      "get": {
+        "operationId": "readUpload",
+        "summary": "Read a file a person uploaded for one of this module's page commands. Supports Range.",
+        "description": "An app uploads a file to the server for an action of a module's page (POST /api/v2/uploads?action=<screen>/<name>, at most the action's maxMb, which the server enforces as it takes the file in), and the server runs the module's command with params.upload set to the upload's id. Holding that id from its own command is the grant, so this needs no capability. Only the module whose command received the id may read it: for any other module, and for an id that is unknown or has expired, the answer is 404 with WM4001, so a module can't learn what others were sent. It can be read until 10 minutes after the command answered, and never more than 1 hour after the upload; then the host deletes it. The body is streamed, with Content-Type (what the app said the file is), Content-Length and Accept-Ranges: bytes. A Range of bytes=a-b, bytes=a- or bytes=-n is answered with 206 and Content-Range, and one that can't be satisfied with 416. The header witty-upload-name carries the file's original name, sanitised: no folders, no control characters, at most 255 characters, percent-encoded as UTF-8 where it isn't plain ASCII.",
+        "x-witty-since": "7.0",
+        "tags": [
+          "media"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, streamed, with witty-upload-name.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/octet-stream"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "webhooks": {
@@ -2423,6 +2600,76 @@
                     "properties": {
                       "data": {
                         "$ref": "#/components/schemas/ScanFinished"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Handled."
+          }
+        }
+      }
+    },
+    "library.scan.started": {
+      "post": {
+        "operationId": "on_library_scan_started",
+        "summary": "A library scan started. Needs the capability scans.read to subscribe.",
+        "x-witty-since": "7.0",
+        "x-witty-event": "library.scan.started",
+        "x-witty-capability": "scans.read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Event"
+                  },
+                  {
+                    "properties": {
+                      "data": {
+                        "$ref": "#/components/schemas/ScanStartedEvent"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Handled."
+          }
+        }
+      }
+    },
+    "library.scan.progress": {
+      "post": {
+        "operationId": "on_library_scan_progress",
+        "summary": "A scan has looked at more files: done of them looked at, found taken in as items. Sent at most once a second for each scan. Needs the capability scans.read to subscribe.",
+        "x-witty-since": "7.0",
+        "x-witty-event": "library.scan.progress",
+        "x-witty-capability": "scans.read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Event"
+                  },
+                  {
+                    "properties": {
+                      "data": {
+                        "$ref": "#/components/schemas/ScanProgress"
                       }
                     }
                   }
@@ -2845,6 +3092,41 @@
           }
         }
       }
+    },
+    "task.cancelled": {
+      "post": {
+        "operationId": "on_task_cancelled",
+        "summary": "An administrator cancelled a task of this module from the Tasks page, or a diagnose the host made. The module stops the work, and must still end the task with patchTask: state cancelled (or done or failed), within 10 seconds for a diagnose. Needs the capability tasks or diagnose to subscribe.",
+        "x-witty-since": "7.0",
+        "x-witty-event": "task.cancelled",
+        "x-witty-capability": "tasks|diagnose",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Event"
+                  },
+                  {
+                    "properties": {
+                      "data": {
+                        "$ref": "#/components/schemas/TaskCancelled"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Handled."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3020,13 +3302,50 @@
           },
           "kind": {
             "type": "string"
+          },
+          "readNfo": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the server reads the .nfo file that sits beside an item to fill in what it knows, an administrator's choice for this library. False unless an administrator turned it on."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "The library's folders, as absolute paths on the server's computer. Given only to a module that holds library.write (a library it holds has none); left out otherwise."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the library was made."
+          },
+          "lastScanAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the last scan of the library ended. Left out when it has never been scanned."
+          },
+          "itemCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many items the library has."
+          },
+          "scanning": {
+            "type": "boolean",
+            "description": "Whether a scan of the library is going on now, as getLibraryScan tells in more detail."
           }
         },
         "additionalProperties": false,
         "required": [
           "id",
           "name",
-          "kind"
+          "kind",
+          "readNfo",
+          "createdAt",
+          "itemCount",
+          "scanning"
         ]
       },
       "Libraries": {
@@ -3242,6 +3561,43 @@
           "task"
         ]
       },
+      "LibraryScan": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean",
+            "description": "Whether a scan of the library is going on."
+          },
+          "scan": {
+            "type": "string",
+            "description": "The running scan's id, as library.scan.started gave it. Left out when none is running."
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many files the scan has looked at so far."
+          },
+          "found": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many of them it has taken in as items so far."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the running scan started. Left out when none is running."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "running",
+          "done",
+          "found"
+        ],
+        "description": "How a library's scan is going."
+      },
       "TranscodeRequest": {
         "type": "object",
         "properties": {
@@ -3264,6 +3620,15 @@
           "start": {
             "type": "number",
             "description": "Seconds into the input."
+          },
+          "length": {
+            "type": "number",
+            "description": "How many seconds to play from start (or from 0), more than 0: the stream stops there. With item, input or media. The host ends the playlist at the cut with #EXT-X-ENDLIST, so a player sees the end there. Not with live, playout, stream, feature, route or still."
+          },
+          "copyVideo": {
+            "type": "boolean",
+            "default": false,
+            "description": "Copy the video stream as it is and make only the audio and container anew, when the client can play the source's video codec; the host falls back to a full transcode when it can't (or the stream needs burned-in subtitles, deinterlacing, a smaller maxHeight or an angle cut that can't be copied)."
           },
           "playout": {
             "type": "array",
@@ -3335,8 +3700,8 @@
           "title": {
             "type": "integer",
             "format": "int64",
-            "description": "The title of a disc item to play: its index in the item's detail, disc.titles. With item; 400 when the item has no disc detail or no such title.",
-            "minimum": 1
+            "description": "The title of a disc item to play: the id of one of disc.titles in the item's detail, the module's stable title id (DVD title number, Blu-ray playlist number; 0 = main), never a position in the list. With item; 400 when the item has no disc detail or no title with that id.",
+            "minimum": 0
           }
         },
         "additionalProperties": false,
@@ -3720,6 +4085,10 @@
           "removed": {
             "type": "integer",
             "format": "int64"
+          },
+          "scan": {
+            "type": "string",
+            "description": "The scan that finished, as library.scan.started and getLibraryScan gave it. Left out when the host can't say."
           }
         },
         "additionalProperties": false,
@@ -5270,7 +5639,7 @@
           "mainTitle": {
             "type": "integer",
             "format": "int64",
-            "description": "The number of the title that is the film."
+            "description": "The id of the title that is the film (disc.titles[].id)."
           },
           "chapters": {
             "type": "integer",
@@ -5294,15 +5663,15 @@
           "format",
           "encrypted"
         ],
-        "description": "What a disc item is."
+        "description": "What a disc item is. The server fills it from the titles answer of the module providing the disc.playback feature: each title's n is its id here, and main is the main title. Modules don't report it at scan time."
       },
       "DiscTitle": {
         "type": "object",
         "properties": {
-          "index": {
+          "id": {
             "type": "integer",
             "format": "int64",
-            "description": "The title's number on the disc."
+            "description": "The module's stable title id (DVD title number, Blu-ray playlist number; 0 = main); never a position. The ids needn't be 0 to n in order. TranscodeRequest.title and PlayoutEntry.title name a title by it."
           },
           "duration": {
             "type": "number",
@@ -5311,7 +5680,7 @@
         },
         "additionalProperties": false,
         "required": [
-          "index",
+          "id",
           "duration"
         ],
         "description": "One title of a disc."
@@ -5547,8 +5916,8 @@
           "title": {
             "type": "integer",
             "format": "int64",
-            "description": "The title of a disc item to play, as in the transcode request's title.",
-            "minimum": 1
+            "description": "The title of a disc item to play: the id of one of disc.titles in the item's detail, the module's stable title id (DVD title number, Blu-ray playlist number; 0 = main), never a position in the list, as in the transcode request's title. 400 when the item has no title with that id.",
+            "minimum": 0
           }
         },
         "additionalProperties": false,
@@ -6516,13 +6885,18 @@
           "version": {
             "type": "string",
             "description": "The server's version."
+          },
+          "logoConsent": {
+            "type": "boolean",
+            "description": "Whether the server's owner agreed to download logos (of channels and titles) from outside picture services. Until they do, the server refuses every such lookup, so a module can skip it and say where to agree (the server's settings). A module keeps no consent of its own."
           }
         },
         "additionalProperties": false,
         "required": [
           "address",
           "name",
-          "version"
+          "version",
+          "logoConsent"
         ],
         "description": "Who the server is and where people reach it."
       },
@@ -6554,6 +6928,202 @@
           "id"
         ],
         "description": "The id a picture was given."
+      },
+      "ScanStartedEvent": {
+        "type": "object",
+        "properties": {
+          "library": {
+            "type": "string"
+          },
+          "scan": {
+            "type": "string",
+            "description": "The scan's id: library.scan.progress, library.scan.finished and getLibraryScan give the same."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "library",
+          "scan"
+        ]
+      },
+      "ScanProgress": {
+        "type": "object",
+        "properties": {
+          "library": {
+            "type": "string"
+          },
+          "scan": {
+            "type": "string"
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many files the scan has looked at so far."
+          },
+          "found": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many of them it has taken in as items so far."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "library",
+          "scan",
+          "done",
+          "found"
+        ]
+      },
+      "TaskNew": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "A line more about what is going on."
+          },
+          "cancellable": {
+            "type": "boolean",
+            "description": "Whether the Tasks page offers a cancel button. The module is told with task.cancelled, and must still end the task."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "title"
+        ],
+        "description": "A task to show on the server's Tasks page."
+      },
+      "TaskMade": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The task's id, for patchTask and task.cancelled."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "description": "The id a task was given."
+      },
+      "TaskPatch": {
+        "type": "object",
+        "properties": {
+          "progress": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "How far it has got, when that is known."
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "description": "done, failed or cancelled ends the task, and it can't be changed afterwards. cancelled is the answer to task.cancelled: the module stopped the work an administrator cancelled."
+          },
+          "result": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "How it ended, in a line, for the Tasks page."
+          },
+          "report": {
+            "$ref": "#/components/schemas/DiagnoseReport",
+            "description": "What a diagnose found (extends.diagnose), given with state done on the task the host made for it. Only for such a task: on any other it is 400 with WM3002."
+          }
+        },
+        "additionalProperties": false,
+        "description": "Only the fields given change.",
+        "x-witty-patch": true
+      },
+      "TaskCancelled": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The task's id, as createTask gave it."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "DiagnoseReport": {
+        "type": "object",
+        "properties": {
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "What was found, in a line."
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnoseCheck"
+            },
+            "maxItems": 500,
+            "description": "Each thing looked at, in the order to show them. At most 500."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "summary",
+          "checks"
+        ],
+        "description": "What a diagnose of a folder or file found, for an administrator: a line, and each check with how it went."
+      },
+      "DiagnoseCheck": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,63}$",
+            "description": "The check's id, the same for the same check on every run."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "What was looked at."
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "warn",
+              "fail"
+            ],
+            "description": "How it went."
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "More about it: what is wrong and what to do."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "description": "One check of a diagnose."
       }
     },
     "responses": {

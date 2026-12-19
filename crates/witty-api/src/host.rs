@@ -82,6 +82,23 @@ pub struct Library {
     pub name: String,
     /// kind
     pub kind: String,
+    /// Whether the server reads the .nfo file that sits beside an item to fill in what it knows, an administrator's choice for this library. False unless an administrator turned it on.
+    #[serde(rename = "readNfo")]
+    pub read_nfo: bool,
+    /// The library's folders, as absolute paths on the server's computer. Given only to a module that holds library.write (a library it holds has none); left out otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// When the library was made.
+    #[serde(rename = "createdAt")]
+    pub created_at: Timestamp,
+    /// When the last scan of the library ended. Left out when it has never been scanned.
+    #[serde(rename = "lastScanAt", default, skip_serializing_if = "Option::is_none")]
+    pub last_scan_at: Option<Timestamp>,
+    /// How many items the library has.
+    #[serde(rename = "itemCount")]
+    pub item_count: i64,
+    /// Whether a scan of the library is going on now, as getLibraryScan tells in more detail.
+    pub scanning: bool,
 }
 
 /// Libraries
@@ -208,6 +225,23 @@ pub struct ScanStarted {
     pub task: String,
 }
 
+/// How a library's scan is going.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LibraryScan {
+    /// Whether a scan of the library is going on.
+    pub running: bool,
+    /// The running scan's id, as library.scan.started gave it. Left out when none is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<String>,
+    /// How many files the scan has looked at so far.
+    pub done: i64,
+    /// How many of them it has taken in as items so far.
+    pub found: i64,
+    /// When the running scan started. Left out when none is running.
+    #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<Timestamp>,
+}
+
 /// What to make a stream from: exactly one of item (optionally with file or media), input, route, playout, stream or feature. Item, input, route and playout are played by the host; stream is taken in from the network; feature is read from a route of the module that provides a shared feature. output says what to make: HLS for a player by default, or an audio file in the module's data folder. witty-host checks that the combinations make sense.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TranscodeRequest {
@@ -222,6 +256,12 @@ pub struct TranscodeRequest {
     /// Seconds into the input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<f64>,
+    /// How many seconds to play from start (or from 0), more than 0: the stream stops there. With item, input or media. The host ends the playlist at the cut with #EXT-X-ENDLIST, so a player sees the end there. Not with live, playout, stream, feature, route or still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    /// Copy the video stream as it is and make only the audio and container anew, when the client can play the source's video codec; the host falls back to a full transcode when it can't (or the stream needs burned-in subtitles, deinterlacing, a smaller maxHeight or an angle cut that can't be copied).
+    #[serde(rename = "copyVideo", default, skip_serializing_if = "Option::is_none")]
+    pub copy_video: Option<bool>,
     /// Entries played one after another, at most 2000.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playout: Vec<PlayoutEntry>,
@@ -270,7 +310,7 @@ pub struct TranscodeRequest {
     /// output
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<TranscodeOutput>,
-    /// The title of a disc item to play: its index in the item's detail, disc.titles. With item; 400 when the item has no disc detail or no such title.
+    /// The title of a disc item to play: the id of one of disc.titles in the item's detail, the module's stable title id (DVD title number, Blu-ray playlist number; 0 = main), never a position in the list. With item; 400 when the item has no disc detail or no title with that id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<i64>,
 }
@@ -479,6 +519,9 @@ pub struct ScanFinished {
     /// removed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<i64>,
+    /// The scan that finished, as library.scan.started and getLibraryScan gave it. Left out when the host can't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<String>,
 }
 
 /// ItemChange
@@ -1305,12 +1348,12 @@ pub struct ItemMarkers {
     pub credits: Option<MarkerFrom>,
 }
 
-/// What a disc item is.
+/// What a disc item is. The server fills it from the titles answer of the module providing the disc.playback feature: each title's n is its id here, and main is the main title. Modules don't report it at scan time.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemDisc {
     /// format
     pub format: ItemDiscFormat,
-    /// The number of the title that is the film.
+    /// The id of the title that is the film (disc.titles\[].id).
     #[serde(rename = "mainTitle", default, skip_serializing_if = "Option::is_none")]
     pub main_title: Option<i64>,
     /// How many chapters the main title has.
@@ -1326,8 +1369,8 @@ pub struct ItemDisc {
 /// One title of a disc.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiscTitle {
-    /// The title's number on the disc.
-    pub index: i64,
+    /// The module's stable title id (DVD title number, Blu-ray playlist number; 0 = main); never a position. The ids needn't be 0 to n in order. TranscodeRequest.title and PlayoutEntry.title name a title by it.
+    pub id: i64,
     /// Seconds.
     pub duration: f64,
 }
@@ -1475,7 +1518,7 @@ pub struct PlayoutEntry {
     /// How long the slate is shown, more than 0 and at most 3600.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
-    /// The title of a disc item to play, as in the transcode request's title.
+    /// The title of a disc item to play: the id of one of disc.titles in the item's detail, the module's stable title id (DVD title number, Blu-ray playlist number; 0 = main), never a position in the list, as in the transcode request's title. 400 when the item has no title with that id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<i64>,
 }
@@ -1956,6 +1999,9 @@ pub struct ServerInfo {
     pub name: String,
     /// The server's version.
     pub version: String,
+    /// Whether the server's owner agreed to download logos (of channels and titles) from outside picture services. Until they do, the server refuses every such lookup, so a module can skip it and say where to agree (the server's settings). A module keeps no consent of its own.
+    #[serde(rename = "logoConsent")]
+    pub logo_consent: bool,
 }
 
 /// How busy playback is.
@@ -1970,6 +2016,98 @@ pub struct PlayingNow {
 pub struct PictureMade {
     /// The picture's id.
     pub id: String,
+}
+
+/// ScanStartedEvent
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScanStartedEvent {
+    /// library
+    pub library: String,
+    /// The scan's id: library.scan.progress, library.scan.finished and getLibraryScan give the same.
+    pub scan: String,
+}
+
+/// ScanProgress
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScanProgress {
+    /// library
+    pub library: String,
+    /// scan
+    pub scan: String,
+    /// How many files the scan has looked at so far.
+    pub done: i64,
+    /// How many of them it has taken in as items so far.
+    pub found: i64,
+}
+
+/// A task to show on the server's Tasks page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskNew {
+    /// title
+    pub title: String,
+    /// A line more about what is going on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Whether the Tasks page offers a cancel button. The module is told with task.cancelled, and must still end the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellable: Option<bool>,
+}
+
+/// The id a task was given.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskMade {
+    /// The task's id, for patchTask and task.cancelled.
+    pub id: String,
+}
+
+/// Only the fields given change.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskPatch {
+    /// How far it has got, when that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    /// detail
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// done, failed or cancelled ends the task, and it can't be changed afterwards. cancelled is the answer to task.cancelled: the module stopped the work an administrator cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<TaskPatchState>,
+    /// How it ended, in a line, for the Tasks page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// What a diagnose found (extends.diagnose), given with state done on the task the host made for it. Only for such a task: on any other it is 400 with WM3002.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<DiagnoseReport>,
+}
+
+/// TaskCancelled
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskCancelled {
+    /// The task's id, as createTask gave it.
+    pub id: String,
+}
+
+/// What a diagnose of a folder or file found, for an administrator: a line, and each check with how it went.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiagnoseReport {
+    /// What was found, in a line.
+    pub summary: String,
+    /// Each thing looked at, in the order to show them. At most 500.
+    pub checks: Vec<DiagnoseCheck>,
+}
+
+/// One check of a diagnose.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiagnoseCheck {
+    /// The check's id, the same for the same check on every run.
+    pub id: String,
+    /// What was looked at.
+    pub title: String,
+    /// How it went.
+    pub status: DiagnoseCheckStatus,
+    /// More about it: what is wrong and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// One of these.
@@ -2116,6 +2254,39 @@ pub enum TranscodeEndedReason {
     Refused,
 }
 
+/// One of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskPatchState {
+    /// `running`
+    #[default]
+    #[serde(rename = "running")]
+    Running,
+    /// `done`
+    #[serde(rename = "done")]
+    Done,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+    /// `cancelled`
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+/// One of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiagnoseCheckStatus {
+    /// `ok`
+    #[default]
+    #[serde(rename = "ok")]
+    Ok,
+    /// `warn`
+    #[serde(rename = "warn")]
+    Warn,
+    /// `fail`
+    #[serde(rename = "fail")]
+    Fail,
+}
+
 /// What a call of `listItems` may say beyond its path.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListItemsParams {
@@ -2232,7 +2403,9 @@ pub const OPERATIONS: &[&Operation] = &[
     &GRANTS,
     &LIST_LIBRARIES,
     &CREATE_LIBRARY,
+    &GET_LIBRARY_SCAN,
     &RESCAN_LIBRARY,
+    &CANCEL_LIBRARY_SCAN,
     &LIST_ITEMS,
     &GET_ITEM,
     &UPDATE_ITEM,
@@ -2291,6 +2464,9 @@ pub const OPERATIONS: &[&Operation] = &[
     &RATINGS_ALLOWED,
     &GET_SERVER,
     &OPEN_SOCKET,
+    &CREATE_TASK,
+    &PATCH_TASK,
+    &READ_UPLOAD,
 ];
 
 /// GET /v1/hello
@@ -2343,6 +2519,16 @@ pub const CREATE_LIBRARY: Operation = Operation {
     status: 201,
 };
 
+/// GET /v1/libraries/{id}/scan
+pub const GET_LIBRARY_SCAN: Operation = Operation {
+    id: "getLibraryScan",
+    method: "GET",
+    path: "/v1/libraries/{id}/scan",
+    capability: "library.read",
+    since: "7.0",
+    status: 200,
+};
+
 /// POST /v1/libraries/{id}/scan
 pub const RESCAN_LIBRARY: Operation = Operation {
     id: "rescanLibrary",
@@ -2351,6 +2537,16 @@ pub const RESCAN_LIBRARY: Operation = Operation {
     capability: "library.write",
     since: "7.0",
     status: 202,
+};
+
+/// DELETE /v1/libraries/{id}/scan
+pub const CANCEL_LIBRARY_SCAN: Operation = Operation {
+    id: "cancelLibraryScan",
+    method: "DELETE",
+    path: "/v1/libraries/{id}/scan",
+    capability: "library.write",
+    since: "7.0",
+    status: 204,
 };
 
 /// GET /v1/items
@@ -2933,10 +3129,44 @@ pub const OPEN_SOCKET: Operation = Operation {
     status: 101,
 };
 
+/// POST /v1/tasks
+pub const CREATE_TASK: Operation = Operation {
+    id: "createTask",
+    method: "POST",
+    path: "/v1/tasks",
+    capability: "tasks",
+    since: "7.0",
+    status: 201,
+};
+
+/// PATCH /v1/tasks/{id}
+pub const PATCH_TASK: Operation = Operation {
+    id: "patchTask",
+    method: "PATCH",
+    path: "/v1/tasks/{id}",
+    capability: "tasks|diagnose",
+    since: "7.0",
+    status: 204,
+};
+
+/// GET /v1/uploads/{id}
+pub const READ_UPLOAD: Operation = Operation {
+    id: "readUpload",
+    method: "GET",
+    path: "/v1/uploads/{id}",
+    capability: "",
+    since: "7.0",
+    status: 200,
+};
+
 /// The events a host sends to the modules that subscribe to them.
 pub mod events {
     /// A library scan finished. Its data is a [`ScanFinished`](super::ScanFinished).
     pub const LIBRARY_SCAN_FINISHED: &str = "library.scan.finished";
+    /// A library scan started. Needs the capability scans.read to subscribe. Its data is a [`ScanStartedEvent`](super::ScanStartedEvent).
+    pub const LIBRARY_SCAN_STARTED: &str = "library.scan.started";
+    /// A scan has looked at more files: done of them looked at, found taken in as items. Sent at most once a second for each scan. Needs the capability scans.read to subscribe. Its data is a [`ScanProgress`](super::ScanProgress).
+    pub const LIBRARY_SCAN_PROGRESS: &str = "library.scan.progress";
     /// An item was added. Its data is a [`ItemChange`](super::ItemChange).
     pub const LIBRARY_ITEM_ADDED: &str = "library.item.added";
     /// An item changed. Its data is a [`ItemChange`](super::ItemChange).
@@ -2961,9 +3191,13 @@ pub mod events {
     pub const WAKE_DUE: &str = "wake.due";
     /// The server went from nobody playing to someone playing, or back. Sent only on those two crossings, so a module that rests a long job while people watch costs nothing when idle. Needs no capability: it says how many, never who or what. Its data is a [`PlayingNow`](super::PlayingNow).
     pub const ACTIVITY_CHANGED: &str = "activity.changed";
+    /// An administrator cancelled a task of this module from the Tasks page, or a diagnose the host made. The module stops the work, and must still end the task with patchTask: state cancelled (or done or failed), within 10 seconds for a diagnose. Needs the capability tasks or diagnose to subscribe. Its data is a [`TaskCancelled`](super::TaskCancelled).
+    pub const TASK_CANCELLED: &str = "task.cancelled";
     /// All of them.
     pub const ALL: &[&str] = &[
         LIBRARY_SCAN_FINISHED,
+        LIBRARY_SCAN_STARTED,
+        LIBRARY_SCAN_PROGRESS,
         LIBRARY_ITEM_ADDED,
         LIBRARY_ITEM_CHANGED,
         LIBRARY_ITEM_REMOVED,
@@ -2976,6 +3210,7 @@ pub mod events {
         TRANSCODE_ENDED,
         WAKE_DUE,
         ACTIVITY_CHANGED,
+        TASK_CANCELLED,
     ];
 }
 
@@ -3018,12 +3253,28 @@ impl HostClient {
         rt_call.json(Some(body)).await
     }
 
+    /// Whether a library is being scanned, and how far the scan has got.
+    ///
+    /// Needs the capability `library.read`.
+    pub async fn get_library_scan(&self, id: &str) -> Result<LibraryScan, Problem> {
+        let rt_call = self.0.call(&GET_LIBRARY_SCAN, &[id]);
+        rt_call.json(None::<&()>).await
+    }
+
     /// Start a scan of a library.
     ///
     /// Needs the capability `library.write`.
     pub async fn rescan_library(&self, id: &str) -> Result<ScanStarted, Problem> {
         let rt_call = self.0.call(&RESCAN_LIBRARY, &[id]);
         rt_call.json(None::<&()>).await
+    }
+
+    /// Cancel the scan that is running in a library this module holds or created.
+    ///
+    /// Needs the capability `library.write`.
+    pub async fn cancel_library_scan(&self, id: &str) -> Result<(), Problem> {
+        let rt_call = self.0.call(&CANCEL_LIBRARY_SCAN, &[id]);
+        rt_call.empty(None::<&()>).await
     }
 
     /// Items, a page at a time.
@@ -3539,6 +3790,28 @@ impl HostClient {
         rt_call.json(None::<&()>).await
     }
 
+    /// Show a task on the server's Tasks page, with a cancel button if it can be cancelled.
+    ///
+    /// Needs the capability `tasks`.
+    pub async fn create_task(&self, body: &TaskNew) -> Result<TaskMade, Problem> {
+        let rt_call = self.0.call(&CREATE_TASK, &[]);
+        rt_call.json(Some(body)).await
+    }
+
+    /// Change a task: its progress, its line of detail, or end it.
+    ///
+    /// Needs the capability `tasks` or `diagnose`.
+    pub async fn patch_task(&self, id: &str, body: &TaskPatch) -> Result<(), Problem> {
+        let rt_call = self.0.call(&PATCH_TASK, &[id]);
+        rt_call.empty(Some(body)).await
+    }
+
+    /// Read a file a person uploaded for one of this module's page commands. Supports Range.
+    pub async fn read_upload(&self, id: &str, headers: HeaderMap) -> Result<Response, Problem> {
+        let rt_call = self.0.call(&READ_UPLOAD, &[id]).headers(headers);
+        rt_call.stream(None::<&()>).await
+    }
+
 }
 
 /// The side that answers the WittyMediaServer Host API. An operation that isn't overridden answers that nothing does.
@@ -3580,12 +3853,28 @@ pub trait HostApi: Send + Sync + 'static {
         async { Err(Problem::not_answered("createLibrary")) }
     }
 
+    /// Whether a library is being scanned, and how far the scan has got.
+    ///
+    /// Needs the capability `library.read`.
+    fn get_library_scan(&self, ctx: Self::Ctx, id: String) -> impl Future<Output = Result<LibraryScan, Problem>> + Send {
+        let _ = (ctx, id,);
+        async { Err(Problem::not_answered("getLibraryScan")) }
+    }
+
     /// Start a scan of a library.
     ///
     /// Needs the capability `library.write`.
     fn rescan_library(&self, ctx: Self::Ctx, id: String) -> impl Future<Output = Result<ScanStarted, Problem>> + Send {
         let _ = (ctx, id,);
         async { Err(Problem::not_answered("rescanLibrary")) }
+    }
+
+    /// Cancel the scan that is running in a library this module holds or created.
+    ///
+    /// Needs the capability `library.write`.
+    fn cancel_library_scan(&self, ctx: Self::Ctx, id: String) -> impl Future<Output = Result<(), Problem>> + Send {
+        let _ = (ctx, id,);
+        async { Err(Problem::not_answered("cancelLibraryScan")) }
     }
 
     /// Items, a page at a time.
@@ -4038,6 +4327,28 @@ pub trait HostApi: Send + Sync + 'static {
         async { Err(Problem::not_answered("openSocket")) }
     }
 
+    /// Show a task on the server's Tasks page, with a cancel button if it can be cancelled.
+    ///
+    /// Needs the capability `tasks`.
+    fn create_task(&self, ctx: Self::Ctx, body: TaskNew) -> impl Future<Output = Result<TaskMade, Problem>> + Send {
+        let _ = (ctx, body,);
+        async { Err(Problem::not_answered("createTask")) }
+    }
+
+    /// Change a task: its progress, its line of detail, or end it.
+    ///
+    /// Needs the capability `tasks` or `diagnose`.
+    fn patch_task(&self, ctx: Self::Ctx, id: String, body: TaskPatch) -> impl Future<Output = Result<(), Problem>> + Send {
+        let _ = (ctx, id, body,);
+        async { Err(Problem::not_answered("patchTask")) }
+    }
+
+    /// Read a file a person uploaded for one of this module's page commands. Supports Range.
+    fn read_upload(&self, ctx: Self::Ctx, headers: HeaderMap, id: String) -> impl Future<Output = Result<Response, Problem>> + Send {
+        let _ = (ctx, headers, id,);
+        async { Err(Problem::not_answered("readUpload")) }
+    }
+
 }
 
 /// Serves the API. Every request goes through the guard first, which is where tokens and
@@ -4076,10 +4387,23 @@ where
                 rt::json(&CREATE_LIBRARY, &api.create_library(ctx, body).await?)
             }))
         }),
+        rt::on(&GET_LIBRARY_SCAN, &api, &guard, |api, ctx, rt_call: Call| {
+            let id = rt_call.path(0, "id")?;
+            Ok(Box::pin(async move {
+                rt::json(&GET_LIBRARY_SCAN, &api.get_library_scan(ctx, id).await?)
+            }))
+        }),
         rt::on(&RESCAN_LIBRARY, &api, &guard, |api, ctx, rt_call: Call| {
             let id = rt_call.path(0, "id")?;
             Ok(Box::pin(async move {
                 rt::json(&RESCAN_LIBRARY, &api.rescan_library(ctx, id).await?)
+            }))
+        }),
+        rt::on(&CANCEL_LIBRARY_SCAN, &api, &guard, |api, ctx, rt_call: Call| {
+            let id = rt_call.path(0, "id")?;
+            Ok(Box::pin(async move {
+                api.cancel_library_scan(ctx, id).await?;
+                rt::empty(&CANCEL_LIBRARY_SCAN)
             }))
         }),
         rt::on(&LIST_ITEMS, &api, &guard, |api, ctx, rt_call: Call| {
@@ -4527,6 +4851,29 @@ where
             Ok(Box::pin(async move {
                 let upgrade = rt_upgrade.await?;
                 api.open_socket(ctx, operation_id, q, upgrade).await
+            }))
+        }),
+        rt::on(&CREATE_TASK, &api, &guard, |api, ctx, rt_call: Call| {
+            let rt_body = rt_call.bytes();
+            Ok(Box::pin(async move {
+                let body = rt::decode(&rt_body.await?)?;
+                rt::json(&CREATE_TASK, &api.create_task(ctx, body).await?)
+            }))
+        }),
+        rt::on(&PATCH_TASK, &api, &guard, |api, ctx, rt_call: Call| {
+            let id = rt_call.path(0, "id")?;
+            let rt_body = rt_call.bytes();
+            Ok(Box::pin(async move {
+                let body = rt::decode(&rt_body.await?)?;
+                api.patch_task(ctx, id, body).await?;
+                rt::empty(&PATCH_TASK)
+            }))
+        }),
+        rt::on(&READ_UPLOAD, &api, &guard, |api, ctx, rt_call: Call| {
+            let id = rt_call.path(0, "id")?;
+            let headers = rt_call.headers();
+            Ok(Box::pin(async move {
+                api.read_upload(ctx, headers, id).await
             }))
         }),
     ])

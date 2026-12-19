@@ -58,13 +58,13 @@ struct Door {
     studio: Studio,
     /// The screen editor of each file opened so far, so each file is watched once.
     editors: Mutex<BTreeMap<PathBuf, Router>>,
-    /// What views keep with `storage`, by person, module and view. Studio is one device, and keeps it
-    /// in memory: it is gone when Studio stops.
+    /// What views keep with `storage`, by person and module (every view of the module shares it).
+    /// Studio keeps it in memory: it is gone when Studio stops.
     storage: Mutex<Kept>,
 }
 
-/// What views keep: by person, module and view, then by key.
-type Kept = BTreeMap<(i64, String, String), BTreeMap<String, Value>>;
+/// What views keep: by person and module, then by key.
+type Kept = BTreeMap<(i64, String), BTreeMap<String, Value>>;
 
 /// The scripts of the host kit (`kit/view/`), embedded when Studio is built.
 mod kit {
@@ -99,6 +99,7 @@ fn router(door: Arc<Door>) -> Router {
         .route("/api/stop", post(stop))
         .route("/api/call", post(call))
         .route("/api/call/raw", post(call_raw))
+        .route("/api/save", get(save))
         .route("/api/job", post(job))
         .route("/api/run-check", post(run_check))
         .route("/api/event", post(event))
@@ -347,24 +348,82 @@ fn address(h: &witty_host::WittyHost, c: &Call) -> Result<(String, String), Prob
     Ok((method, uri))
 }
 
-/// Makes a call as a person, and tells what came of it: `{status, type, body}` as JSON. A route
-/// that answers bytes (`witty_schemas::BINARY_TYPES`: images, audio, video, octet-stream) is
-/// passed on as they are, with their own content type, so the page gives the view an `ArrayBuffer`.
+/// Makes a call as a person, and tells what came of it: `{status, type, body}` as JSON, which is
+/// read whole and capped at [`witty_api::rt::MAX_BODY`]. A route that answers bytes
+/// (`witty_schemas::BINARY_TYPES`: images, audio, video, octet-stream) is passed on as it comes, in
+/// constant memory and with no size cap, with its status, content type, length and range, so the
+/// page gives the view an `ArrayBuffer`.
 async fn answer(h: &witty_host::WittyHost, person: i64, r: axum::http::Request<Body>) -> Result<Response, Failed> {
     let person = witty_host::people().into_iter().find(|p| p.id == person);
     let a = h.request(person.as_ref(), r).await?;
     let status = a.status().as_u16();
     let kind = a.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
-    let b = to_bytes(a.into_body(), witty_api::rt::MAX_BODY).await.map_err(|e| Problem::unreachable(e.to_string()))?;
     if status < 400 && witty_schemas::is_binary_type(&kind) {
-        return Ok(([(header::CONTENT_TYPE, kind)], b).into_response());
+        return Ok(streamed(a));
     }
+    let b = to_bytes(a.into_body(), witty_api::rt::MAX_BODY).await.map_err(|e| Problem::unreachable(e.to_string()))?;
     let body = serde_json::from_slice(&b).unwrap_or_else(|_| match std::str::from_utf8(&b) {
         Ok("") => Value::Null,
         Ok(s) => s.into(),
         Err(_) => format!("{} bytes", b.len()).into(),
     });
     Ok(Json(json!({"status": status, "type": kind, "body": body})).into_response())
+}
+
+/// A route's answer passed on as it comes: its status, and its content type, length and range.
+fn streamed(a: Response) -> Response {
+    let (parts, body) = a.into_parts();
+    let mut out = Response::new(body);
+    *out.status_mut() = parts.status;
+    for k in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
+        if let Some(v) = parts.headers.get(&k) {
+            out.headers_mut().insert(k, v.clone());
+        }
+    }
+    out
+}
+
+/// What the bridge's `save` with an operationId asks for: a GET route of the module's, for a
+/// person, given to the browser to download as it comes, with no size cap.
+#[derive(Deserialize)]
+struct Save {
+    person: i64,
+    operation: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    name: String,
+}
+
+async fn save(State(d): Shared, Query(s): Query<Save>, h: HeaderMap) -> Result<Response, Failed> {
+    let host = running(&d)?;
+    let json = |v: &Option<String>, k: &str| {
+        v.as_deref().map(serde_json::from_str::<Value>).transpose().map_err(|e| Problem::mismatch(format!("{k}: {e}")))
+    };
+    let c = Call {
+        person: s.person,
+        operation: s.operation,
+        path: json(&s.path, "path")?.unwrap_or(Value::Null),
+        query: serde_json::from_value(json(&s.query, "query")?.unwrap_or(Value::Null)).unwrap_or_default(),
+        ..Call::default()
+    };
+    let (method, uri) = address(&host, &c)?;
+    if method != "GET" {
+        return Err(Problem::mismatch(format!("{} isn't a GET route", c.operation)).into());
+    }
+    let mut r = axum::http::Request::builder().method("GET").uri(uri);
+    if let Some(range) = h.get(header::RANGE) {
+        r = r.header(header::RANGE, range);
+    }
+    let person = witty_host::people().into_iter().find(|p| p.id == c.person);
+    let a = host.request(person.as_ref(), r.body(Body::empty()).map_err(|e| Problem::mismatch(e.to_string()))?).await?;
+    let name: String = s.name.chars().filter(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '/')).collect();
+    let mut out = streamed(a);
+    if let Ok(v) = header::HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        out.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -466,13 +525,12 @@ async fn view_settings(State(d): Shared, Json(s): Json<ViewSettings>) -> Answer 
 #[derive(Deserialize)]
 struct Keep {
     person: i64,
-    view: String,
     op: String,
     key: Option<String>,
     value: Option<Value>,
 }
 
-/// A view's `storage`, for a made-up person, this module and the view.
+/// A view's `storage`, for a made-up person and this module, which all its views share.
 async fn view_storage(State(d): Shared, Json(k): Json<Keep>) -> Answer {
     known_person(k.person)?;
     let module = running(&d)?.manifest().id.clone();
@@ -481,13 +539,13 @@ async fn view_storage(State(d): Shared, Json(k): Json<Keep>) -> Answer {
         _ => Err(Problem::mismatch("key is 1 to 128 characters")),
     };
     let mut all = d.storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mine = all.entry((k.person, module, k.view.clone())).or_default();
+    let mine = all.entry((k.person, module)).or_default();
     Ok(Json(match k.op.as_str() {
         "get" => mine.get(&key()?).map_or_else(|| json!({}), |v| json!({ "value": v })),
         "set" => {
             let (key, value) = (key()?, k.value.unwrap_or(Value::Null));
             witty_schemas::storage_fits(mine, &key, &value).map_err(|why| {
-                Problem::new(413, "WM4021", "The view's storage is full", why).fix("Remove what the view no longer needs.")
+                Problem::new(413, "WM4021", "The module's storage is full", why).fix("Remove what the module's views no longer need.")
             })?;
             mine.insert(key, value);
             json!({})
@@ -1350,20 +1408,23 @@ mod tests {
         assert_eq!(store(2, "home", "get", json!("a"), Value::Null).await.1, json!({"value": {"n": [1]}}));
         assert_eq!(store(2, "home", "get", json!("b"), Value::Null).await.1, json!({"value": null}));
         assert_eq!(store(2, "home", "keys", Value::Null, Value::Null).await.1, json!({"keys": ["a", "b"]}));
-        // Scoped to the person and the view.
+        // Scoped to the person, and shared by the module's views.
         assert_eq!(store(3, "home", "get", json!("a"), Value::Null).await.1, json!({}));
-        assert_eq!(store(2, "plain", "get", json!("a"), Value::Null).await.1, json!({}));
-        // Limits: the key, and 64 KB in all, which changes nothing when it is gone over.
+        assert_eq!(store(2, "plain", "get", json!("a"), Value::Null).await.1, json!({"value": {"n": [1]}}));
+        // Limits: the key, and 64 KB a value, which changes nothing when it is gone over.
         assert_eq!(store(2, "home", "set", json!(""), json!(1)).await.0, 400);
         assert_eq!(store(2, "home", "set", json!("k".repeat(129)), json!(1)).await.0, 400);
         assert_eq!(store(2, "home", "set", json!("k".repeat(128)), json!(1)).await.0, 200);
         let (status, v) = store(2, "home", "set", json!("big"), json!("x".repeat(64 * 1024))).await;
         assert_eq!((status, v["code"].as_str()), (413, Some("WM4021")), "{v}");
         assert_eq!(store(2, "home", "get", json!("big"), Value::Null).await.1, json!({}));
-        assert_eq!(store(2, "home", "set", json!("big"), json!("x".repeat(60 * 1024))).await.0, 200);
-        assert_eq!(store(2, "home", "set", json!("big2"), json!("x".repeat(10 * 1024))).await.0, 413, "every key counts");
-        assert_eq!(store(2, "home", "remove", json!("big"), Value::Null).await.0, 200);
-        assert_eq!(store(2, "home", "set", json!("big2"), json!("x".repeat(10 * 1024))).await.0, 200);
+        // 17 values of 60 KiB come to 1,044,480 bytes: with the small ones, just under 1 MiB.
+        for i in 0..17 {
+            assert_eq!(store(2, "home", "set", json!(format!("big{i}")), json!("x".repeat(60 * 1024))).await.0, 200);
+        }
+        assert_eq!(store(2, "home", "set", json!("more"), json!("x".repeat(60 * 1024))).await.0, 413, "1 MiB in all");
+        assert_eq!(store(2, "home", "remove", json!("big0"), Value::Null).await.0, 200);
+        assert_eq!(store(2, "home", "set", json!("more"), json!("x".repeat(60 * 1024))).await.0, 200);
         assert_eq!(store(9, "home", "keys", Value::Null, Value::Null).await.0, 400);
         assert_eq!(store(2, "home", "wipe", Value::Null, Value::Null).await.0, 400);
     }

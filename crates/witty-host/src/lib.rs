@@ -7,6 +7,7 @@
 
 mod browse;
 mod folders;
+mod hashes;
 mod held;
 mod host;
 mod made;
@@ -19,7 +20,7 @@ mod transcode;
 
 pub use transcode::Limits as SessionLimits;
 
-pub use host::{Activity, Wake};
+pub use host::{Activity, ScanArtwork, Task, TaskState, Wake};
 pub use reader::{Asset, BOOKS, Book, Readers, Report};
 pub use record::{Entry, Kind, Record};
 pub use stats::Viewers;
@@ -54,6 +55,9 @@ use witty_hostkit::{
     token::{self, Claims, Signer},
 };
 use witty_manifest::Manifest;
+
+/// The most files of one folder in a scanIdentifyBatch call.
+const MOST_BATCH: usize = 512;
 
 /// What WittyHost can report.
 pub const CODES: &[Code] = &[
@@ -179,9 +183,9 @@ pub const CODES: &[Code] = &[
     },
     Code {
         code: "WM4021",
-        title: "The view's storage is full",
-        explain: "A view keeps at most 64 KB with witty.storage, for each device, person, module and view, counting every key and value written out as JSON. A set that would go over is refused and changes nothing. A key is 1 to 128 characters.",
-        fix: "Remove what the view no longer needs with storage.remove, or keep less.",
+        title: "The module's storage is full",
+        explain: "witty.storage keeps at most 1 MiB for each person and module, shared by all the module's views and synchronised between the person's devices, counting every key and value written out as JSON, and at most 64 KiB a value. A set that would go over is refused and changes nothing. A key is 1 to 128 characters.",
+        fix: "Remove what the module's views no longer need with storage.remove, or keep less.",
     },
     Code {
         code: "WM4022",
@@ -200,6 +204,18 @@ pub const CODES: &[Code] = &[
         title: "Library not installed",
         explain: "findLibrary: the module lists the library in its libraries permission, but the host found no installed copy in the system's library locations.",
         fix: "Install the library on the server's computer, or let the module do without it.",
+    },
+    Code {
+        code: "WM4060",
+        title: "A diagnose went quiet",
+        explain: "The host made a task for a diagnose (extends.diagnose), and the module said nothing of it with patchTask for 60 seconds, or didn't end it within 10 seconds of task.cancelled. The host failed the task, and a later patch of it is refused with 409.",
+        fix: "Report progress with patchTask (Cx::task_progress) at least every minute, and stop and patch {state: cancelled} within 10 seconds of task.cancelled. The witty runtime does the second by itself.",
+    },
+    Code {
+        code: "WM4033",
+        title: "Too many tasks",
+        explain: "A module may have at most 16 tasks open (running) on the host's Tasks page at once (createTask). A call that would make a 17th is refused with 429 and changes nothing. A task that has ended with done or failed no longer counts.",
+        fix: "End a task with patchTask (state done or failed) first, or show one task for several things.",
     },
     Code {
         code: "WM4020",
@@ -254,6 +270,37 @@ pub struct Options {
     pub provided_routes: Vec<ProvidedRoute>,
     /// How many play sessions are active on the server at the start, made by [`playing`](Self::playing).
     pub playing: u32,
+    /// Whether the server's owner agreed to download logos, which `getServer` says, made by
+    /// [`logo_consent`](Self::logo_consent). No, by default, as on a new server.
+    pub logo_consent: bool,
+    /// How long the host keeps what it hands over for a while. The defaults are a real host's;
+    /// tests shorten them.
+    pub durations: Durations,
+}
+
+/// How long the host keeps what it hands over for a while, and waits for a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Durations {
+    /// How long an upload may be read after the command it was given to answered: 10 minutes.
+    pub upload_after_answer: Duration,
+    /// The longest an upload is kept after it came, whatever happens: 1 hour.
+    pub upload_most: Duration,
+    /// How long a running diagnose task may go without a patch before the host fails it with
+    /// WM4060: 60 seconds.
+    pub diagnose_stall: Duration,
+    /// How long a module has to end a diagnose task it was told to cancel: 10 seconds.
+    pub diagnose_cancel: Duration,
+}
+
+impl Default for Durations {
+    fn default() -> Self {
+        Self {
+            upload_after_answer: Duration::from_secs(600),
+            upload_most: Duration::from_secs(3600),
+            diagnose_stall: Duration::from_secs(60),
+            diagnose_cancel: Duration::from_secs(10),
+        }
+    }
 }
 
 /// The id of the made-up module that provides the features [`Options::provide`] makes.
@@ -329,6 +376,8 @@ impl Options {
             provided: vec![],
             provided_routes: vec![],
             playing: 0,
+            logo_consent: false,
+            durations: Durations::default(),
         }
     }
 
@@ -375,9 +424,10 @@ impl Options {
     }
 
     /// Gives an item (a made-up one, or one added with [`item_files`](Self::item_files)) the
-    /// detail of a disc: whether it is copy-protected, and its titles as (index, duration in
-    /// seconds). The first title that is longest is the main one. A transcode with a `title`
-    /// of the item then checks it against these.
+    /// detail of a disc: whether it is copy-protected, and its titles as (id, duration in
+    /// seconds): the id is the module's stable title id, never a position, so the ids needn't be
+    /// 0 to n in order. The first title that is longest is the main one. A transcode or a playout
+    /// entry with a `title` of the item then checks it against these ids.
     #[must_use]
     pub fn disc(mut self, id: &str, titles: &[(u32, f64)], encrypted: bool) -> Self {
         use witty_api::host::{DiscTitle, ItemDisc, ItemDiscFormat};
@@ -387,7 +437,7 @@ impl Options {
             main_title: main.map(|m| i64::from(m.0)),
             chapters: None,
             encrypted,
-            titles: titles.iter().map(|(index, duration)| DiscTitle { index: i64::from(*index), duration: *duration }).collect(),
+            titles: titles.iter().map(|(id, duration)| DiscTitle { id: i64::from(*id), duration: *duration }).collect(),
         };
         self.discs.retain(|(i, _)| i != id);
         self.discs.push((id.into(), disc));
@@ -423,6 +473,13 @@ impl Options {
     #[must_use]
     pub fn playing(mut self, n: u32) -> Self {
         self.playing = n;
+        self
+    }
+
+    /// Says the server's owner agreed (or not) to download logos, as `getServer` answers.
+    #[must_use]
+    pub fn logo_consent(mut self, agreed: bool) -> Self {
+        self.logo_consent = agreed;
         self
     }
 
@@ -565,7 +622,9 @@ impl WittyHost {
                     if matches!(state, State::Stopped | State::Waiting | State::Disabled)
                         && let Some(h) = this.get().and_then(Weak::get)
                     {
-                        h.state().activities.retain(|_, a| a.process != changed.1);
+                        let mut s = h.state();
+                        s.activities.retain(|_, a| a.process != changed.1);
+                        s.fail_open_tasks(&changed.1);
                     }
                 }),
             };
@@ -719,12 +778,22 @@ impl WittyHost {
 
     /// Like [`client`](Self::client), with these capabilities and no others.
     pub fn client_with(&self, person: Option<&Person>, capabilities: &[String]) -> api::HostClient {
+        self.client_of(&self.0.o.manifest.id, person, capabilities)
+    }
+
+    /// A client as another module's process would be, with these capabilities: for trying what the
+    /// module may not touch of another's, such as its tasks.
+    pub fn client_as_module(&self, module: &str, capabilities: &[String]) -> api::HostClient {
+        self.client_of(module, None, capabilities)
+    }
+
+    fn client_of(&self, module: &str, person: Option<&Person>, capabilities: &[String]) -> api::HostClient {
         let name = self.0.o.manifest.main().unwrap_or("main").to_owned();
         let mut capabilities = capabilities.to_vec();
         if let Some(p) = person {
             capabilities.retain(|c| p.admin || !["library.write", "users.read"].contains(&c.as_str()));
         }
-        let claims = Claims { module: self.0.o.manifest.id.clone(), process: name, person: person.map(|p| self.known(p)), capabilities };
+        let claims = Claims { module: module.to_owned(), process: name, person: person.map(|p| self.known(p)), capabilities };
         let t = self.0.signer.mint(claims, token::PROCESS).0;
         let bearer = witty_api::rt::bearer(&t).expect("a token is a header");
         api::HostClient(witty_api::rt::Caller::new(witty_api::rt::Http::new(&self.0.at), bearer))
@@ -757,6 +826,76 @@ impl WittyHost {
         };
         let p = self.process(name)?;
         routes::forward(p.acquire().await?, &self.asked(person.as_ref(), name, Duration::from_secs(30)), r).await
+    }
+
+    /// Saves what one of the module's GET routes answers to a file, as an app does for the view
+    /// bridge's `save` with an operationId: the answer is written as it comes, in pieces, with no
+    /// size cap and in constant memory. When `to` has bytes already, the rest is asked for with
+    /// `Range: bytes=<length>-` and added at the end, so a save that stopped goes on where it was;
+    /// a route that answers the whole (200) starts the file again, and one that says there is
+    /// nothing more (416) leaves it. `path` fills the route's path parameters, and `query` is its
+    /// query. Gives the file's length.
+    pub async fn save(
+        &self,
+        person: Option<&Person>,
+        operation: &str,
+        path: &BTreeMap<String, String>,
+        query: &BTreeMap<String, String>,
+        to: &Path,
+    ) -> Result<u64, Problem> {
+        use axum::{body::HttpBody, http::header};
+        use tokio::io::AsyncWriteExt;
+        let routes = self.0.routes.as_ref().ok_or_else(|| Problem::not_answered("any route: the manifest has no routes"))?;
+        let op = routes.named(operation).ok_or_else(|| Problem::new(404, "WM3007", "There is no such operation", operation.to_owned()))?;
+        if op.method != "GET" {
+            return Err(Problem::mismatch(format!("{operation} isn't a GET route, so there is nothing to save from it")));
+        }
+        let mut uri = op.path.clone();
+        for (k, v) in path {
+            uri = uri.replace(&format!("{{{k}}}"), &witty_api::rt::escape(v));
+        }
+        for (i, (k, v)) in query.iter().enumerate() {
+            uri += &format!("{}{}={}", if i == 0 { '?' } else { '&' }, witty_api::rt::escape(k), witty_api::rt::escape(v));
+        }
+        let wrote = |e: std::io::Error| Problem::new(507, "WM3004", "Something went wrong", format!("{}: {e}", to.display()));
+        let have = tokio::fs::metadata(to).await.map_or(0, |m| m.len());
+        let mut r = Request::get(&uri);
+        if have > 0 {
+            r = r.header(header::RANGE, format!("bytes={have}-"));
+        }
+        let a = self.request(person, r.body(Body::empty()).map_err(|e| Problem::mismatch(e.to_string()))?).await?;
+        let status = a.status().as_u16();
+        let append = match status {
+            416 if have > 0 => return Ok(have),
+            206 => {
+                let range = a.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+                if !range.strip_prefix("bytes ").is_some_and(|r| r.starts_with(&format!("{have}-"))) {
+                    return Err(Problem::mismatch(format!("{operation} answered the range {range:?}, not from byte {have}")));
+                }
+                true
+            }
+            200..=299 => false,
+            _ => {
+                let said = axum::body::to_bytes(a.into_body(), 64 << 10).await.unwrap_or_default();
+                let p = serde_json::from_slice::<Problem>(&said).ok();
+                return Err(
+                    p.unwrap_or_else(|| Problem::new(status, "WM3000", "The other side failed without saying why", operation.to_owned()))
+                );
+            }
+        };
+        let mut file =
+            tokio::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(to).await.map_err(wrote)?;
+        let mut body = a.into_body();
+        let mut length = if append { have } else { 0 };
+        while let Some(frame) = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await {
+            let frame = frame.map_err(|e| Problem::unreachable(format!("{operation} stopped answering: {e}")))?;
+            if let Ok(piece) = frame.into_data() {
+                file.write_all(&piece).await.map_err(wrote)?;
+                length += piece.len() as u64;
+            }
+        }
+        file.flush().await.map_err(wrote)?;
+        Ok(length)
     }
 
     /// Makes a ticket for a prefix of the module's route paths. A route marked `ticket` is
@@ -803,13 +942,14 @@ impl WittyHost {
             .get_mut(session)
             .ok_or_else(|| Problem::new(404, "WM4001", "It isn't there", format!("there is no session {session:?}")))?;
         st.last = Instant::now();
-        Ok(transcode::playlist(session, st.live))
+        Ok(transcode::playlist(session, st.live, st.length))
     }
 
     /// A segment of a transcode session, which counts as asking for it.
     pub fn segment(&self, session: &str, n: usize) -> Result<Vec<u8>, Problem> {
         self.playlist(session)?;
-        if n >= transcode::SEGMENTS {
+        let length = self.state().streams.get(session).and_then(|s| s.length);
+        if n >= transcode::segments(length).len() {
             return Err(Problem::new(404, "WM4001", "It isn't there", format!("there is no segment {n}")));
         }
         Ok(transcode::segment())
@@ -877,6 +1017,12 @@ impl WittyHost {
     /// entry's that has one). Nothing if there is no such session.
     pub fn session_titles(&self, session: &str) -> Option<Vec<i64>> {
         self.state().streams.get(session).map(|s| s.titles.clone())
+    }
+
+    /// Whether a transcode session's request asked to copy the video stream (`copyVideo`). Nothing
+    /// if there is no such session.
+    pub fn session_copies_video(&self, session: &str) -> Option<bool> {
+        self.state().streams.get(session).map(|s| s.copy_video)
     }
 
     /// What the module's processes show on the host's Tasks page, by key. What a process set goes
@@ -1161,28 +1307,227 @@ impl WittyHost {
         l.client(&self.asked(person, name, Duration::from_secs(30)))?.ui_source(id, r).await
     }
 
-    /// Asks the module whether each file belongs to it, as a server does in a scan: one scanIdentify
-    /// call per `(path, bytes)` of `files`, in order, in `library` of `kind`. For ten minutes after
-    /// each call the module may read that path's bytes with `readScanFile`, and the files that [`scan_folder_file`](Self::scan_folder_file) put directly beside it.
+    /// Asks the module whether each file belongs to it, as a server does in a scan, in `library` of `kind`,
+    /// and gives the answers in the order of `files`. For ten minutes after a file is sent the module may read its
+    /// bytes with `readScanFile`, and the files that [`scan_folder_file`](Self::scan_folder_file) put directly beside it.
+    ///
+    /// - Without `extends.scan.batch` in the manifest, that is one scanIdentify call for each
+    ///   `(path, bytes)`, in order.
+    /// - With it, the files of each folder go in scanIdentifyBatch calls of at most 512 files, in place
+    ///   of those, and an answer that doesn't have one result for each file is a WM3002.
+    /// - With `extends.scan.hashes`, each file is sent with those hashes of its bytes.
+    /// - The pictures a result names in `artwork` are taken in, as the item's: see [`artwork`](Self::artwork).
+    ///
     /// The first call that fails ends it with its problem.
     pub async fn scan_identify(&self, library: &str, kind: &str, files: &[(&str, &[u8])]) -> Result<Vec<module::Identified>, Problem> {
         let name = self.0.o.manifest.main().unwrap_or("main");
         let l = self.process("")?.acquire().await?;
         let c = l.client(&self.asked(None, name, Duration::from_secs(30)))?;
-        let mut found = vec![];
-        for (path, bytes) in files {
-            // Recorded before the call: the module reads the file while it identifies it.
-            self.state().send_scan_file(library, path, bytes.to_vec());
-            let file = module::Identify {
-                library: library.into(),
-                kind: kind.into(),
-                path: (*path).into(),
-                size: Some(bytes.len() as i64),
-                ..Default::default()
-            };
-            found.push(c.scan_identify(&file).await?);
+        let scan = self.0.o.manifest.extends.scan.clone().unwrap_or_default();
+        let file = |path: &str, bytes: &[u8]| module::Identify {
+            library: library.into(),
+            kind: kind.into(),
+            path: path.into(),
+            size: Some(bytes.len() as i64),
+            hashes: (!scan.hashes.is_empty()).then(|| hashes::of(bytes, &scan.hashes)),
+            ..Default::default()
+        };
+        let mut found: Vec<Option<module::Identified>> = vec![None; files.len()];
+        if scan.batch {
+            // A folder at a time, in the order its first file came.
+            let mut folders: Vec<(String, Vec<usize>)> = vec![];
+            for (i, (path, _)) in files.iter().enumerate() {
+                let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
+                match folders.iter_mut().find(|(f, _)| f == folder) {
+                    Some((_, at)) => at.push(i),
+                    None => folders.push((folder.to_owned(), vec![i])),
+                }
+            }
+            for (folder, at) in folders {
+                for part in at.chunks(MOST_BATCH) {
+                    for &i in part {
+                        self.state().send_scan_file(library, files[i].0, files[i].1.to_vec());
+                    }
+                    let batch = module::IdentifyBatch {
+                        library: library.into(),
+                        kind: kind.into(),
+                        folder: folder.clone(),
+                        files: part.iter().map(|&i| file(files[i].0, files[i].1)).collect(),
+                    };
+                    let answer = c.scan_identify_batch(&batch).await?;
+                    if answer.results.len() != part.len() {
+                        return Err(Problem::mismatch(format!(
+                            "scanIdentifyBatch answered {} files for the {} it was sent in {folder:?}: one answer for each file, in order",
+                            answer.results.len(),
+                            part.len()
+                        )));
+                    }
+                    for (&i, r) in part.iter().zip(answer.results) {
+                        found[i] = Some(r);
+                    }
+                }
+            }
+        } else {
+            for (i, (path, bytes)) in files.iter().enumerate() {
+                // Recorded before the call: the module reads the file while it identifies it.
+                self.state().send_scan_file(library, path, bytes.to_vec());
+                found[i] = Some(c.scan_identify(&file(path, bytes)).await?);
+            }
+        }
+        let found: Vec<module::Identified> = found.into_iter().flatten().collect();
+        let mut s = self.state();
+        for ((path, _), r) in files.iter().zip(&found) {
+            if let Some(art) = &r.artwork {
+                s.take_artwork(library, path, art);
+            }
         }
         Ok(found)
+    }
+
+    /// The pictures that identified files named in `artwork` and the host took in as their items'
+    /// pictures, oldest first. A name that matched no file, or a file that isn't a picture, is not here.
+    pub fn artwork(&self) -> Vec<ScanArtwork> {
+        self.state().artwork.clone()
+    }
+
+    /// Every task the module's processes made with createTask, oldest first, with how each stands:
+    /// running, or ended. What a process left open is failed when it stops or crashes.
+    pub fn tasks(&self) -> Vec<Task> {
+        let mut s = self.state();
+        s.stall();
+        s.tasks.clone()
+    }
+
+    /// Starts a diagnose as the server does when an administrator picks a folder or file for one of
+    /// the kinds of the manifest's `extends.diagnose`: the host makes a cancellable task, and sends
+    /// the module POST /v1/diagnose with the task's id, the kind, the path and `options`. Gives the
+    /// task's id. Wait for it with [`wait_task`](Self::wait_task), cancel it with
+    /// [`cancel_task`](Self::cancel_task), or use [`diagnose`](Self::diagnose), which does both.
+    /// A kind the manifest doesn't list is 404.
+    pub async fn start_diagnose(&self, kind: &str, path: &Path, options: Value) -> Result<String, Problem> {
+        let m = &self.0.o.manifest;
+        let d = m
+            .extends
+            .diagnose
+            .as_ref()
+            .ok_or_else(|| Problem::new(404, "WM3007", "There is no such operation", "the manifest has no extends.diagnose"))?;
+        let k = d
+            .kinds
+            .iter()
+            .find(|k| k.name == kind)
+            .ok_or_else(|| Problem::new(404, "WM3007", "There is no such operation", format!("the diagnose kind {kind:?}")))?;
+        let options = match options {
+            Value::Object(o) => o.into_iter().collect(),
+            Value::Null => BTreeMap::new(),
+            _ => return Err(Problem::mismatch("options is an object")),
+        };
+        let name = if d.process.is_empty() { m.main().unwrap_or("main").to_owned() } else { d.process.clone() };
+        let task = self.state().begin_diagnose(&m.id, &name, &format!("Diagnose: {}", k.title))?;
+        let r = module::DiagnoseRequest { task: task.clone(), kind: kind.into(), path: path.to_string_lossy().into_owned(), options };
+        self.0.record.add(Kind::Check, &name, json!({"diagnose": kind, "task": task, "state": "started"}));
+        let sent = async {
+            let l = self.process(&name)?.acquire().await?;
+            l.client(&self.asked(None, &name, Duration::from_secs(30)))?.diagnose(&r).await
+        }
+        .await;
+        if let Err(p) = sent {
+            let failed = api::TaskPatch {
+                state: Some(api::TaskPatchState::Failed),
+                result: Some(p.to_string().chars().take(200).collect()),
+                ..Default::default()
+            };
+            drop(self.state().patch_task(&m.id, &task, &failed));
+            return Err(p);
+        }
+        Ok(task)
+    }
+
+    /// Waits until a task has ended, at most `within`, and gives it as it ended. The host fails a
+    /// diagnose that goes quiet or doesn't stop when cancelled ([`Durations`]) while it waits.
+    pub async fn wait_task(&self, id: &str, within: Duration) -> Result<Task, Problem> {
+        let start = Instant::now();
+        loop {
+            let found = {
+                let mut s = self.state();
+                s.stall();
+                s.tasks.iter().find(|t| t.id == id).cloned()
+            };
+            let t = found.ok_or_else(|| Problem::new(404, "WM4001", "It isn't there", format!("there is no task {id:?}")))?;
+            if t.state != TaskState::Running {
+                return Ok(t);
+            }
+            if start.elapsed() > within {
+                return Err(Problem::new(504, "WM4060", "A diagnose went quiet", format!("the task {id:?} hadn't ended after {within:?}")));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Diagnoses a folder or file as one of the manifest's kinds, as the server does, and waits for
+    /// the report: [`start_diagnose`](Self::start_diagnose), then [`wait_task`](Self::wait_task)
+    /// for at most an hour. A task that failed is a problem with its result (WM4060 when the host
+    /// failed it for going quiet), and one that was cancelled is a 409.
+    pub async fn diagnose(&self, kind: &str, path: &Path, options: Value) -> Result<api::DiagnoseReport, Problem> {
+        let task = self.start_diagnose(kind, path, options).await?;
+        let t = self.wait_task(&task, Duration::from_secs(3600)).await?;
+        let why = t.result.clone().unwrap_or_default();
+        match t.state {
+            TaskState::Done => t.report.ok_or_else(|| Problem::mismatch("the diagnose ended without a report")),
+            TaskState::Cancelled => Err(Problem::new(409, "WM4001", "It was cancelled", why)),
+            _ if t.stalled => Err(Problem::new(504, "WM4060", "A diagnose went quiet", why)),
+            _ => Err(Problem::new(502, "WM3004", "The module failed", why)),
+        }
+    }
+
+    /// Cancels a task as an administrator does from the Tasks page: the module is sent the event
+    /// `task.cancelled` with the task's id, and must still end the task itself. A task that isn't
+    /// running, or wasn't made with `cancellable`, is refused.
+    pub fn cancel_task(&self, id: &str) -> Result<(), Problem> {
+        let mut s = self.state();
+        s.stall();
+        let t = s.tasks.iter().find(|t| t.id == id && t.state == TaskState::Running);
+        let t = t.ok_or_else(|| Problem::new(404, "WM4001", "It isn't there", format!("there is no running task {id:?}")))?;
+        if !t.cancellable {
+            return Err(Problem::mismatch(format!("the task {id:?} can't be cancelled")));
+        }
+        // A diagnose has a while to stop, and then the host fails it.
+        s.cancelling(id);
+        drop(s);
+        self.send(api::events::TASK_CANCELLED, json!({"id": id}));
+        Ok(())
+    }
+
+    /// Says that a scan of a library started, as the server does: the library has a scan running
+    /// that `getLibraryScan` tells of, and the event `library.scan.started` is sent. Gives the scan's id.
+    /// A library that isn't there is 404, and one that is being scanned already is refused.
+    pub fn scan_started(&self, library: &str) -> Result<String, Problem> {
+        let scan = self.state().begin_scan(library)?;
+        self.send(api::events::LIBRARY_SCAN_STARTED, json!({"library": library, "scan": scan}));
+        Ok(scan)
+    }
+
+    /// Says how far a scan has got: `done` files looked at, `found` of them taken in. `getLibraryScan`
+    /// tells it at once, and the event `library.scan.progress` is sent at most once a second for
+    /// each scan (by the host's clock: [`advance`](Self::advance) moves it), so a faster call changes
+    /// the numbers and sends nothing. A library with no scan running is 404.
+    pub fn scan_progress(&self, library: &str, done: i64, found: i64) -> Result<(), Problem> {
+        let told = self.state().progress_scan(library, done, found)?;
+        if let Some(scan) = told {
+            self.send(api::events::LIBRARY_SCAN_PROGRESS, json!({"library": library, "scan": scan, "done": done, "found": found}));
+        }
+        Ok(())
+    }
+
+    /// Says that a library's scan finished: the scan stops running, and the event
+    /// `library.scan.finished` is sent with its id and what it found as added. A library with no scan
+    /// running is 404.
+    pub fn scan_finished(&self, library: &str) -> Result<(), Problem> {
+        let run = self.state().end_scan(library)?;
+        self.send(
+            api::events::LIBRARY_SCAN_FINISHED,
+            json!({"library": library, "scan": run.id, "added": run.found, "changed": 0, "removed": 0}),
+        );
+        Ok(())
     }
 
     /// Puts a file in a library's folder without sending it to scanIdentify, as the data file a sheet
@@ -1202,11 +1547,51 @@ impl WittyHost {
     /// Forwards an app's page command to the module that owns it, as a person. `name` is the
     /// command without the `<module>:` prefix. A command the module doesn't have is 404 WM4001.
     /// What the module answers must be an SDUI Answer, or it is a 502 that says why not.
+    ///
+    /// A request whose `params.upload` is the id of an [`upload`](Self::upload) gives that upload to
+    /// the module, as the server does for an action that takes a file: from then only this module
+    /// may read it with readUpload, until a while after the command answered
+    /// ([`Durations`]).
     pub async fn command(&self, person: Option<&Person>, name: &str, r: &module::CommandRequest) -> Result<witty_screens::Answer, Problem> {
         let main = self.0.o.manifest.main().unwrap_or("main");
-        let l = self.process("")?.acquire().await?;
-        let body = l.client(&self.asked(person, main, Duration::from_secs(30)))?.ui_command(name, r).await?;
-        answer_of(name, body)
+        let upload = r.params.get("upload").and_then(Value::as_str);
+        if let Some(id) = upload {
+            self.state().give_upload(id, &self.0.o.manifest.id);
+        }
+        let answer = async {
+            let l = self.process("")?.acquire().await?;
+            l.client(&self.asked(person, main, Duration::from_secs(30)))?.ui_command(name, r).await
+        }
+        .await;
+        if let Some(id) = upload {
+            self.state().upload_answered(id);
+        }
+        answer_of(name, answer?)
+    }
+
+    /// Keeps a file as if a person had uploaded it to the server for one of the module's page
+    /// actions, and gives its id. Run a command with it in `params.upload` ([`command`](Self::command),
+    /// or [`upload_command`](Self::upload_command)) to give it to the module. `name` is sanitised as
+    /// the server does: no folders, no control characters, at most 255 characters.
+    pub fn upload(&self, bytes: Vec<u8>, name: &str, content_type: &str) -> String {
+        self.state().add_upload(bytes, name, content_type)
+    }
+
+    /// Runs a page command of `screen` with an upload in `params.upload`, as the server does when an
+    /// app uploads a file for one of the page's actions.
+    pub async fn upload_command(
+        &self,
+        person: Option<&Person>,
+        name: &str,
+        screen: &str,
+        upload: &str,
+    ) -> Result<witty_screens::Answer, Problem> {
+        let r = module::CommandRequest {
+            screen: screen.into(),
+            params: [("upload".to_owned(), Value::from(upload))].into(),
+            ..Default::default()
+        };
+        self.command(person, name, &r).await
     }
 
     /// Sends an event to the module, if it subscribes to it. It is delivered soon, and again later

@@ -101,12 +101,185 @@ pub struct State {
     /// What the module's processes show on the Tasks page (putActivity), by key.
     #[serde(skip)]
     pub activities: BTreeMap<String, Activity>,
+    /// The scans a test says are running, by library ([`WittyHost::scan_started`](crate::WittyHost::scan_started)).
+    #[serde(skip)]
+    pub scans: BTreeMap<String, ScanRun>,
+    /// When each library's last scan ended.
+    #[serde(skip)]
+    pub scanned: BTreeMap<String, jiff::Timestamp>,
+    /// Counts the ids of scans.
+    #[serde(skip)]
+    pub next_scan: u64,
+    /// The tasks modules showed (createTask), oldest first, with the ones that ended.
+    #[serde(skip)]
+    pub tasks: Vec<Task>,
+    /// Counts the ids of tasks.
+    #[serde(skip)]
+    pub next_task: u64,
+    /// The pictures an identified file named in `artwork` that the host took in.
+    #[serde(skip)]
+    pub artwork: Vec<ScanArtwork>,
     /// How many play sessions are active on the server, as a test says ([`Options::playing`],
     /// [`WittyHost::set_playing`](crate::WittyHost::set_playing)). The host doesn't add up its own
     /// `plays` or `streams`: those are single sessions a test starts to try the module's calls,
     /// not the busyness of a server.
     #[serde(skip)]
     pub playing: u32,
+    /// Whether the owner agreed to download logos, from [`Options::logo_consent`](crate::Options::logo_consent).
+    #[serde(skip)]
+    pub logo_consent: bool,
+    /// The files people uploaded for page commands ([`WittyHost::upload`](crate::WittyHost::upload)).
+    #[serde(skip)]
+    pub uploads: Vec<Upload>,
+    /// Counts the ids of uploads.
+    #[serde(skip)]
+    pub next_upload: u64,
+    /// How long things are kept, from [`Options::durations`](crate::Options::durations).
+    #[serde(skip)]
+    pub durations: crate::Durations,
+}
+
+/// A file a person uploaded for a page command.
+#[derive(Debug, Clone)]
+pub struct Upload {
+    /// Its id, which the command gets in `params.upload`.
+    pub id: String,
+    /// Its original name, sanitised.
+    pub name: String,
+    /// What the app said it is.
+    pub content_type: String,
+    /// What is in it.
+    pub bytes: axum::body::Bytes,
+    /// When it came, by the host's clock.
+    pub at: Instant,
+    /// The module whose command got it: the only one that may read it.
+    pub module: Option<String>,
+    /// When that command answered, by the host's clock.
+    pub answered: Option<Instant>,
+}
+
+/// An uploaded file's name as a module gets it: no folders, no control characters, at most 255
+/// characters, and never empty.
+pub fn upload_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars().filter(|c| !c.is_control()).take(255).collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean == "." || clean == ".." { "upload".into() } else { clean.into() }
+}
+
+/// The name as the header carries it: percent-encoded as UTF-8 where it isn't plain ASCII, and `%`.
+fn name_header(name: &str) -> String {
+    let mut out = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_graphic() && b != b'%' || b == b' ' {
+            out.push(char::from(b));
+        } else {
+            out += &format!("%{b:02X}");
+        }
+    }
+    out
+}
+
+/// The most tasks a module may have open at once.
+pub const MOST_TASKS: usize = 16;
+
+/// A scan that is running.
+#[derive(Debug, Clone)]
+pub struct ScanRun {
+    /// Its id.
+    pub id: String,
+    /// When it started.
+    pub started: jiff::Timestamp,
+    /// How many files it has looked at.
+    pub done: i64,
+    /// How many of them it has taken in.
+    pub found: i64,
+    /// When the last library.scan.progress was sent, by the host's clock.
+    pub told: Option<Instant>,
+}
+
+/// How a task stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskState {
+    /// It is going on.
+    Running,
+    /// It ended well.
+    Done,
+    /// It ended badly, or the module stopped.
+    Failed,
+    /// The module stopped it when it was cancelled.
+    Cancelled,
+}
+
+/// A task a module shows on the server's Tasks page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Task {
+    /// Its id.
+    pub id: String,
+    /// The module that made it.
+    pub module: String,
+    /// The process that made it.
+    pub process: String,
+    /// What it is.
+    pub title: String,
+    /// A line more.
+    pub detail: Option<String>,
+    /// Whether the page offers to cancel it.
+    pub cancellable: bool,
+    /// How far it has got, 0 to 1, when that is known.
+    pub progress: Option<f64>,
+    /// How it stands.
+    pub state: TaskState,
+    /// A line on how it ended.
+    pub result: Option<String>,
+    /// The host made it for a diagnose (`extends.diagnose`), for the module to end with a report.
+    pub diagnose: bool,
+    /// What the diagnose found, given with state done.
+    pub report: Option<DiagnoseReport>,
+    /// The host failed it with WM4060: it had no patch for too long, or didn't stop when cancelled.
+    pub stalled: bool,
+    /// When it was last patched (or made), by the host's clock.
+    pub last: Instant,
+    /// When it was cancelled, by the host's clock.
+    pub cancelled_at: Option<Instant>,
+}
+
+/// The most checks a diagnose report may have.
+pub const MOST_CHECKS: usize = 500;
+
+/// Checks a diagnose report against its schema's limits.
+fn report_fits(r: &DiagnoseReport) -> Result<(), Problem> {
+    let bad = |why: String| Err(Problem::mismatch(format!("report: {why}")));
+    if !(1..=200).contains(&r.summary.chars().count()) {
+        return bad("summary is 1 to 200 characters".into());
+    }
+    if r.checks.len() > MOST_CHECKS {
+        return bad(format!("{} checks, and it holds at most {MOST_CHECKS}", r.checks.len()));
+    }
+    for (i, c) in r.checks.iter().enumerate() {
+        let id = c.id.len() <= 64
+            && c.id.starts_with(|x: char| x.is_ascii_lowercase() || x.is_ascii_digit())
+            && c.id.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '.' || x == '-');
+        if !id || !(1..=120).contains(&c.title.chars().count()) || c.detail.as_ref().is_some_and(|d| d.chars().count() > 1000) {
+            return bad(format!("checks[{i}]: an id of a-z, 0-9, . and -, a title of 1 to 120 characters, a detail of at most 1000"));
+        }
+    }
+    Ok(())
+}
+
+/// A picture an identified file named in `artwork`, which the host took in as its item's picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanArtwork {
+    /// The library.
+    pub library: String,
+    /// The path of the file that was identified.
+    pub path: String,
+    /// The picture's kind: poster, backdrop, logo or thumbnail.
+    pub kind: String,
+    /// The path of the picture's file, with the name the file really has.
+    pub file: String,
+    /// How big it is.
+    pub size: usize,
 }
 
 /// How long after scanIdentify sent a file the module may read it: ten minutes.
@@ -216,6 +389,8 @@ impl State {
         s.restore_pictures();
         s.discs = o.discs.iter().cloned().collect();
         s.playing = o.playing;
+        s.logo_consent = o.logo_consent;
+        s.durations = o.durations;
         s.identified = o.identified.iter().cloned().collect();
         s.described = o.described.iter().cloned().collect();
         for (item, by, route) in &o.routes_by {
@@ -252,7 +427,7 @@ impl State {
             return;
         }
         if !self.libraries.iter().any(|l| l.id == f.library) {
-            self.libraries.push(Library { id: f.library.clone(), name: f.library.clone(), kind: f.kind.clone() });
+            self.libraries.push(Library { id: f.library.clone(), name: f.library.clone(), kind: f.kind.clone(), ..Default::default() });
         }
         self.items.push(Item {
             id: f.id.clone(),
@@ -288,6 +463,46 @@ impl State {
         self.skew += by;
     }
 
+    /// Keeps an uploaded file, and gives its id.
+    pub fn add_upload(&mut self, bytes: Vec<u8>, name: &str, content_type: &str) -> String {
+        self.forget_old_uploads();
+        self.next_upload += 1;
+        let id = format!("upload-{}-{}", self.next_upload, &witty_hostkit::secret()[..8]);
+        let (name, content_type) = (upload_name(name), content_type.to_owned());
+        self.uploads.push(Upload { id: id.clone(), name, content_type, bytes: bytes.into(), at: self.now(), module: None, answered: None });
+        id
+    }
+
+    /// Gives an upload to a module's command: from now only that module may read it.
+    pub fn give_upload(&mut self, id: &str, module: &str) {
+        if let Some(u) = self.uploads.iter_mut().find(|u| u.id == id && u.module.as_deref().is_none_or(|m| m == module)) {
+            u.module = Some(module.to_owned());
+        }
+    }
+
+    /// Says the command an upload was given to answered: it may be read for a while longer.
+    pub fn upload_answered(&mut self, id: &str) {
+        let now = self.now();
+        if let Some(u) = self.uploads.iter_mut().find(|u| u.id == id) {
+            u.answered = Some(now);
+        }
+    }
+
+    /// Deletes the uploads whose time is over.
+    fn forget_old_uploads(&mut self) {
+        let (now, d) = (self.now(), self.durations);
+        self.uploads.retain(|u| {
+            now.saturating_duration_since(u.at) <= d.upload_most
+                && u.answered.is_none_or(|a| now.saturating_duration_since(a) <= d.upload_after_answer)
+        });
+    }
+
+    /// An upload a module may read: one its command was given, whose time isn't over.
+    pub fn upload(&mut self, id: &str, module: &str) -> Option<Upload> {
+        self.forget_old_uploads();
+        self.uploads.iter().find(|u| u.id == id && u.module.as_deref() == Some(module)).cloned()
+    }
+
     /// Records a file the host sends to scanIdentify: the module may read it for ten minutes.
     pub fn send_scan_file(&mut self, library: &str, path: &str, bytes: Vec<u8>) {
         let now = self.now();
@@ -307,10 +522,15 @@ impl State {
     /// path is compared as text against what was sent, never looked up on a disk, and a name with a
     /// folder, `..`, `.` or `\\` in it is never a sibling.
     pub fn scan_file(&self, library: &str, path: &str) -> Option<&[u8]> {
+        self.scan_entry(library, path).map(|f| f.bytes.as_slice())
+    }
+
+    /// The file [`scan_file`](Self::scan_file) finds, with the name it really has.
+    fn scan_entry(&self, library: &str, path: &str) -> Option<&Sent> {
         let now = self.now();
         let fresh = |f: &&Sent| f.library == library && now.saturating_duration_since(f.at) <= SCAN_READ_FOR;
         if let Some(f) = self.sent.iter().rev().filter(fresh).find(|f| f.path == path) {
-            return Some(&f.bytes);
+            return Some(f);
         }
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         let plain = |t: &str| !t.is_empty() && t != "." && t != ".." && !t.contains('\\');
@@ -326,14 +546,198 @@ impl State {
         }
         let here: Vec<&Sent> = self.beside.iter().filter(|f| f.library == library && beside(&f.path)).collect();
         if let Some(f) = here.iter().find(|f| f.path == path) {
-            return Some(&f.bytes);
+            return Some(*f);
         }
         // A sheet made on another system may name FILM.BIN for film.bin: the one file whose name
         // differs only in ASCII case, and none when two do.
         let mut like = here.iter().filter(|f| split(&f.path).1.eq_ignore_ascii_case(name));
         match (like.next(), like.next()) {
-            (Some(f), None) => Some(&f.bytes),
+            (Some(f), None) => Some(*f),
             _ => None,
+        }
+    }
+
+    /// Takes in the pictures an identified file named in `artwork`, as a server does when it makes the
+    /// item: each name is a sibling found as readScanFile finds one, and one that isn't there, or isn't
+    /// a PNG, JPEG or WebP of at most 2 MB, is skipped without a word.
+    pub fn take_artwork(&mut self, library: &str, path: &str, art: &module::Artwork) {
+        let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
+        let named = [("poster", &art.poster), ("backdrop", &art.backdrop), ("logo", &art.logo), ("thumbnail", &art.thumbnail)];
+        for (kind, name) in named {
+            let Some(name) = name.as_deref().filter(|n| !n.is_empty() && !n.contains(['/', '\\'])) else { continue };
+            let at = if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+            let Some(found) = self.scan_entry(library, &at) else { continue };
+            if found.bytes.len() > crate::held::MOST_IMAGE || crate::held::image_type(&found.bytes).is_none() {
+                continue;
+            }
+            let taken = ScanArtwork {
+                library: library.into(),
+                path: path.into(),
+                kind: kind.into(),
+                file: found.path.clone(),
+                size: found.bytes.len(),
+            };
+            self.artwork.retain(|a| !(a.library == library && a.path == path && a.kind == kind));
+            self.artwork.push(taken);
+        }
+    }
+
+    /// Starts a scan of a library that a test says is going on, and gives its id.
+    pub fn begin_scan(&mut self, library: &str) -> Result<String, Problem> {
+        if !self.all_libraries().iter().any(|l| l.id == library) {
+            return Err(missing("library", library));
+        }
+        if self.scans.contains_key(library) {
+            return Err(Problem::mismatch(format!("a scan of the library {library:?} is already going on")));
+        }
+        self.next_scan += 1;
+        let id = format!("scan-{}", self.next_scan);
+        self.scans.insert(library.into(), ScanRun { id: id.clone(), started: jiff::Timestamp::now(), done: 0, found: 0, told: None });
+        Ok(id)
+    }
+
+    /// Notes how far a scan has got. Gives its id when library.scan.progress is to be sent now: at
+    /// most once a second for each scan, by the host's clock.
+    pub fn progress_scan(&mut self, library: &str, done: i64, found: i64) -> Result<Option<String>, Problem> {
+        let now = self.now();
+        let run = self.scans.get_mut(library).ok_or_else(|| missing("scan of the library", library))?;
+        (run.done, run.found) = (done, found);
+        if run.told.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(1)) {
+            return Ok(None);
+        }
+        run.told = Some(now);
+        Ok(Some(run.id.clone()))
+    }
+
+    /// Ends a scan, and gives it.
+    pub fn end_scan(&mut self, library: &str) -> Result<ScanRun, Problem> {
+        let run = self.scans.remove(library).ok_or_else(|| missing("scan of the library", library))?;
+        self.scanned.insert(library.into(), jiff::Timestamp::now());
+        Ok(run)
+    }
+
+    /// Makes a task, for a module's process.
+    pub fn create_task(&mut self, module: &str, process: &str, b: &TaskNew) -> Result<String, Problem> {
+        if !(1..=80).contains(&b.title.chars().count()) {
+            return Err(Problem::mismatch("title is 1 to 80 characters"));
+        }
+        if b.detail.as_ref().is_some_and(|d| d.chars().count() > 200) {
+            return Err(Problem::mismatch("detail is at most 200 characters"));
+        }
+        if self.tasks.iter().filter(|t| t.module == module && t.state == TaskState::Running).count() >= MOST_TASKS {
+            return Err(Problem::new(
+                429,
+                "WM4033",
+                "Too many tasks",
+                format!("the module may have at most {MOST_TASKS} tasks open (running) at once"),
+            )
+            .fix("End a task with patchTask (done or failed) first, or show one task for several things."));
+        }
+        self.next_task += 1;
+        let id = format!("task-{}", self.next_task);
+        let last = self.now();
+        self.tasks.push(Task {
+            id: id.clone(),
+            module: module.into(),
+            process: process.into(),
+            title: b.title.clone(),
+            detail: b.detail.clone(),
+            cancellable: b.cancellable.unwrap_or(false),
+            progress: None,
+            state: TaskState::Running,
+            result: None,
+            diagnose: false,
+            report: None,
+            stalled: false,
+            last,
+            cancelled_at: None,
+        });
+        Ok(id)
+    }
+
+    /// Makes the task of a diagnose, which the module may cancel and ends with a report.
+    pub fn begin_diagnose(&mut self, module: &str, process: &str, title: &str) -> Result<String, Problem> {
+        let title: String = title.chars().take(80).collect();
+        let id = self.create_task(module, process, &TaskNew { title, detail: None, cancellable: Some(true) })?;
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.diagnose = true;
+        }
+        Ok(id)
+    }
+
+    /// Fails the diagnose tasks that went quiet (no patch within [`Durations::diagnose_stall`]) or
+    /// didn't stop when cancelled (within [`Durations::diagnose_cancel`]), with WM4060.
+    ///
+    /// [`Durations::diagnose_stall`]: crate::Durations::diagnose_stall
+    /// [`Durations::diagnose_cancel`]: crate::Durations::diagnose_cancel
+    pub fn stall(&mut self) {
+        let (now, d) = (self.now(), self.durations);
+        for t in self.tasks.iter_mut().filter(|t| t.diagnose && t.state == TaskState::Running) {
+            let quiet = now.saturating_duration_since(t.last) > d.diagnose_stall;
+            let deaf = t.cancelled_at.is_some_and(|c| now.saturating_duration_since(c) > d.diagnose_cancel);
+            if quiet || deaf {
+                t.state = TaskState::Failed;
+                t.stalled = true;
+                t.result = Some(if deaf {
+                    format!("WM4060: it didn't stop within {:?} of being cancelled", d.diagnose_cancel)
+                } else {
+                    format!("WM4060: nothing was heard of it for {:?}", d.diagnose_stall)
+                });
+            }
+        }
+    }
+
+    /// Notes that a diagnose task was cancelled: the module has a while to end it.
+    pub fn cancelling(&mut self, id: &str) {
+        let now = self.now();
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id && t.diagnose) {
+            t.cancelled_at = Some(now);
+        }
+    }
+
+    /// Changes a task of a module that is still running. One that has ended, or that another module
+    /// made, is not there.
+    pub fn patch_task(&mut self, module: &str, id: &str, b: &TaskPatch) -> Result<(), Problem> {
+        if b.progress.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
+            return Err(Problem::mismatch("progress is 0 to 1"));
+        }
+        if b.detail.as_ref().is_some_and(|d| d.chars().count() > 200) || b.result.as_ref().is_some_and(|d| d.chars().count() > 200) {
+            return Err(Problem::mismatch("detail and result are at most 200 characters"));
+        }
+        self.stall();
+        let now = self.now();
+        if self.tasks.iter().any(|t| t.id == id && t.module == module && t.stalled) {
+            return Err(Problem::new(409, "WM4060", "A diagnose went quiet", format!("the host failed the task {id:?} already"))
+                .fix("Report progress with patchTask at least every minute, and stop within 10 seconds of task.cancelled."));
+        }
+        let t = self.tasks.iter_mut().find(|t| t.id == id && t.module == module && t.state == TaskState::Running);
+        let t = t.ok_or_else(|| missing("task", id))?;
+        match (&b.report, t.diagnose, b.state) {
+            (Some(_), false, _) => return Err(Problem::mismatch("report is for the task of a diagnose only")),
+            (Some(_), true, s) if s != Some(TaskPatchState::Done) => return Err(Problem::mismatch("report comes with state done")),
+            (None, true, Some(TaskPatchState::Done)) => return Err(Problem::mismatch("a diagnose ends done with its report")),
+            (Some(r), ..) => report_fits(r)?,
+            _ => {}
+        }
+        t.progress = b.progress.or(t.progress);
+        t.detail = b.detail.clone().or_else(|| t.detail.take());
+        t.result = b.result.clone().or_else(|| t.result.take());
+        t.report = b.report.clone().or_else(|| t.report.take());
+        t.last = now;
+        match b.state {
+            Some(TaskPatchState::Done) => t.state = TaskState::Done,
+            Some(TaskPatchState::Failed) => t.state = TaskState::Failed,
+            Some(TaskPatchState::Cancelled) => t.state = TaskState::Cancelled,
+            Some(TaskPatchState::Running) | None => {}
+        }
+        Ok(())
+    }
+
+    /// Fails the tasks a process left open, as the host does when it stops.
+    pub fn fail_open_tasks(&mut self, process: &str) {
+        for t in self.tasks.iter_mut().filter(|t| t.process == process && t.state == TaskState::Running) {
+            t.state = TaskState::Failed;
+            t.result = Some("the module stopped".into());
         }
     }
 
@@ -381,6 +785,19 @@ impl State {
     /// The made-up items.
     pub fn made_items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// A library as a module sees it: with how many items it has, whether it is being scanned, when it
+    /// was last scanned and, for a module that may see them, its folders.
+    pub fn library_view(&self, l: &Library, paths: bool) -> Library {
+        let mut l = l.clone();
+        l.item_count = self.all_items().filter(|i| i.library == l.id).count() as i64;
+        l.scanning = self.scans.contains_key(&l.id);
+        l.last_scan_at = self.scanned.get(&l.id).copied();
+        if paths {
+            l.paths = made::LIBRARY_FOLDERS.iter().filter(|(id, _)| *id == l.id).map(|(_, f)| (*f).to_owned()).collect();
+        }
+        l
     }
 
     /// Takes a library and its items away, and gives its kind.
@@ -694,9 +1111,11 @@ impl HostApi for Api {
         n.remove(&name)
     }
 
-    async fn list_libraries(&self, _: Claims) -> Result<Libraries, Problem> {
+    async fn list_libraries(&self, c: Claims) -> Result<Libraries, Problem> {
         let h = self.0.get().ok_or_else(gone)?;
-        let libraries = h.state().all_libraries();
+        let paths = c.capabilities.iter().any(|x| x == "library.write");
+        let s = h.state();
+        let libraries = s.all_libraries().iter().map(|l| s.library_view(l, paths)).collect();
         Ok(Libraries { libraries })
     }
 
@@ -705,8 +1124,48 @@ impl HostApi for Api {
         if !h.state().all_libraries().iter().any(|l| l.id == id) {
             return Err(missing("library", &id));
         }
-        h.send(events::LIBRARY_SCAN_FINISHED, json!({"library": id, "added": 0, "changed": 0, "removed": 0}));
+        // A scan the test host runs at once: it starts, and it ends with nothing found.
+        let scan = {
+            let mut s = h.state();
+            s.next_scan += 1;
+            format!("scan-{}", s.next_scan)
+        };
+        h.send(events::LIBRARY_SCAN_STARTED, json!({"library": id, "scan": scan}));
+        h.send(events::LIBRARY_SCAN_FINISHED, json!({"library": id, "scan": scan, "added": 0, "changed": 0, "removed": 0}));
         Ok(ScanStarted { task: format!("scan-{id}") })
+    }
+
+    async fn get_library_scan(&self, _: Claims, id: String) -> Result<LibraryScan, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let s = h.state();
+        if !s.all_libraries().iter().any(|l| l.id == id) {
+            return Err(missing("library", &id));
+        }
+        Ok(match s.scans.get(&id) {
+            Some(r) => LibraryScan { running: true, scan: Some(r.id.clone()), done: r.done, found: r.found, started_at: Some(r.started) },
+            None => LibraryScan::default(),
+        })
+    }
+
+    async fn cancel_library_scan(&self, _: Claims, id: String) -> Result<(), Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        let run = {
+            let mut s = h.state();
+            s.check_held(&id)?;
+            s.end_scan(&id)?
+        };
+        // The scan stops at its next file, keeping what it added, and ends as any scan does.
+        h.send(events::LIBRARY_SCAN_FINISHED, json!({"library": id, "scan": run.id, "added": run.found, "changed": 0, "removed": 0}));
+        Ok(())
+    }
+
+    async fn create_task(&self, c: Claims, b: TaskNew) -> Result<TaskMade, Problem> {
+        let id = self.0.get().ok_or_else(gone)?.state().create_task(&c.module, &c.process, &b)?;
+        Ok(TaskMade { id })
+    }
+
+    async fn patch_task(&self, c: Claims, id: String, b: TaskPatch) -> Result<(), Problem> {
+        self.0.get().ok_or_else(gone)?.state().patch_task(&c.module, &id, &b)
     }
 
     async fn list_items(&self, c: Claims, q: ListItemsParams) -> Result<ItemPage, Problem> {
@@ -848,7 +1307,8 @@ impl HostApi for Api {
         let h = self.0.get().ok_or_else(gone)?;
         // The host listens on a local socket, not on the network: the address says so.
         let address = format!("witty-host://{}", witty_api::rt::escape(&h.0.at));
-        Ok(ServerInfo { address, name: "witty-host".into(), version: env!("CARGO_PKG_VERSION").into() })
+        let logo_consent = h.state().logo_consent;
+        Ok(ServerInfo { address, name: "witty-host".into(), version: env!("CARGO_PKG_VERSION").into(), logo_consent })
     }
 
     async fn read_item_file(
@@ -895,6 +1355,17 @@ impl HostApi for Api {
         Ok((StatusCode::PARTIAL_CONTENT, [kind, range], all[from..=last].to_vec()).into_response())
     }
 
+    async fn read_upload(&self, c: Claims, headers: HeaderMap, id: String) -> Result<Response, Problem> {
+        let h = self.0.get().ok_or_else(gone)?;
+        // Another module's, an unknown one and one whose time is over all look the same.
+        let u = h.state().upload(&id, &c.module).ok_or_else(|| missing("upload", &id))?;
+        let mut a = streamed(&headers, u.bytes, &u.content_type);
+        if let Ok(v) = header::HeaderValue::from_str(&name_header(&u.name)) {
+            a.headers_mut().insert(witty_api::UPLOAD_NAME_HEADER, v);
+        }
+        Ok(a)
+    }
+
     async fn get_picture(&self, _: Claims, _: HeaderMap, id: String) -> Result<Response, Problem> {
         let h = self.0.get().ok_or_else(gone)?;
         let (kind, bytes) = h.state().picture(&id).ok_or_else(|| missing("picture", &id))?;
@@ -939,9 +1410,10 @@ impl HostApi for Api {
                 s.recordings.insert(id.clone(), feature);
                 Ok(TranscodeStream { session: Some(id), url: to })
             }
-            transcode::Made::Session { live, titles, hls } => {
+            transcode::Made::Session { live, titles, hls, length, copy_video } => {
                 let limits = transcode::Limits { max_height: b.max_height, max_kbps: None };
-                s.streams.insert(id.clone(), transcode::Stream { last: Instant::now(), live, titles, hls, limits, feature });
+                s.streams
+                    .insert(id.clone(), transcode::Stream { last: Instant::now(), live, titles, hls, limits, feature, length, copy_video });
                 Ok(TranscodeStream { url: format!("/api/v2/playbacks/{id}/index.m3u8"), session: Some(id) })
             }
         }
@@ -1409,6 +1881,32 @@ impl HostApi for Api {
         };
         Ok(Tools { tools: asked.iter().filter_map(|p| p.strip_prefix("tool:")).filter_map(find).collect() })
     }
+}
+
+/// Answers with a part of a file, or all of it: with its type, length and range.
+fn streamed(h: &HeaderMap, all: axum::body::Bytes, kind: &str) -> Response {
+    let len = all.len();
+    let mut r = Response::builder().header(header::ACCEPT_RANGES, "bytes").header(header::CONTENT_TYPE, kind);
+    let (from, to) = match h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")) {
+        None => (0, len),
+        Some(range) => {
+            let (a, b) = range.split_once('-').unwrap_or((range, ""));
+            let fits = match (a.parse::<usize>(), b.parse::<usize>()) {
+                (Ok(a), Ok(b)) if a <= b && a < len => Some((a, b.min(len - 1))),
+                (Ok(a), Err(_)) if b.is_empty() && a < len => Some((a, len - 1)),
+                (Err(_), Ok(n)) if a.is_empty() && n > 0 && len > 0 => Some((len.saturating_sub(n), len - 1)),
+                _ => None,
+            };
+            let Some((a, b)) = fits else {
+                let r = r.status(StatusCode::RANGE_NOT_SATISFIABLE).header(header::CONTENT_RANGE, format!("bytes */{len}"));
+                return r.body(axum::body::Body::empty()).unwrap_or_default();
+            };
+            r = r.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"));
+            (a, b + 1)
+        }
+    };
+    // The host keeps an upload in memory; the module gets it as a stream all the same.
+    r.header(header::CONTENT_LENGTH, to - from).body(axum::body::Body::from(all.slice(from..to))).unwrap_or_default()
 }
 
 /// Answers with a part of a file, or all of it.

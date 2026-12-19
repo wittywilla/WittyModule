@@ -330,9 +330,9 @@ What to do: Name a GET operation with x-witty-auth user or ticket whose item par
 
 ## WM1021
 
-**A request body that is too big to take.** x-witty-max-body says how many bytes a route takes in its request body, from 1 to 4294967296 (4 GB). A route that says none takes 1 MB.
+**A request body that is too big to take.** x-witty-max-body says how many bytes a route takes in its request body, from 1 to 4294967296 (4 GB). A route that says none takes 1 MB. A body of bytes with no cap says x-witty-body: stream in place of it: the host passes it on as it comes, and the module reads it piece by piece.
 
-What to do: Give a whole number of bytes from 1 to 4294967296.
+What to do: Give a whole number of bytes from 1 to 4294967296, or x-witty-body: stream (and no x-witty-max-body) for a body of bytes with no cap.
 
 ## WM1022
 
@@ -378,9 +378,33 @@ What to do: Name an optional permission of the module, list it in the process's 
 
 ## WM1032
 
-**A route where the server's own pages are.** Under /api/v2/modules/&lt;id>/ the server itself answers files/ (the files witty.json declares) and settings/ (the module's settings pages), so a route of the module can't start with either.
+**A route where the server's own pages are.** Under /api/v2/modules/&lt;id>/ the server itself answers files/ (the files witty.json declares), settings/ (the module's settings pages), views/ (the module's views) and storage/ (what its views keep), so a route of the module can't start with any of them.
 
 What to do: Give the route another path.
+
+## WM1034
+
+**Batches that nothing sends.** The scan hook says batch, so the host would send each folder's files to scanIdentifyBatch, but it doesn't set identify, so no file is ever sent to the module.
+
+What to do: Set identify to true, or take batch out. A module that says batch answers scanIdentifyBatch (Module::scan_identify_batch) and needs no scanIdentify.
+
+## WM1035
+
+**Hashes that nothing receives.** The scan hook lists hashes to send in Identify.hashes, but it doesn't set identify, so no file is ever sent to the module and nothing would be hashed.
+
+What to do: Set identify to true, or take hashes out. A hash is one of crc32, md5 and sha1, each at most once.
+
+## WM1072
+
+**A diagnose that can't be answered.** extends.diagnose has the host send POST /v1/diagnose of the module API (Module::diagnose) to the process it names, which reports with patchTask and stops when told task.cancelled. That process needs the capability diagnose among its own permissions, the module subscribes to task.cancelled, and options, when given, is a settings-like JSON Schema: an object with properties.
+
+What to do: Give the process the diagnose permission, subscribe to task.cancelled, and make options {"type": "object", "properties": {...}}, or take options out.
+
+## WM1073
+
+**Diagnose kinds that can't be offered.** extends.diagnose.kinds lists 1 to 32 kinds of folder or file an administrator may pick. A marker is the plain name of a folder or file directly inside a picked folder, such as VIDEO_TS or BDMV: not empty, with no / or \, and not . or ..; an extension is a dot and 1 to 10 lower case letters or digits, such as .iso.
+
+What to do: List 1 to 32 kinds, with plain names as markers and endings such as .iso as extensions.
 
 ## WM2001
 
@@ -606,9 +630,9 @@ What to do: Pick a folder of its own, away from the system, the server and the l
 
 ## WM4021
 
-**The view's storage is full.** A view keeps at most 64 KB with witty.storage, for each device, person, module and view, counting every key and value written out as JSON. A set that would go over is refused and changes nothing. A key is 1 to 128 characters.
+**The module's storage is full.** witty.storage keeps at most 1 MiB for each person and module, shared by all the module's views and synchronised between the person's devices, counting every key and value written out as JSON, and at most 64 KiB a value. A set that would go over is refused and changes nothing. A key is 1 to 128 characters.
 
-What to do: Remove what the view no longer needs with storage.remove, or keep less.
+What to do: Remove what the module's views no longer need with storage.remove, or keep less.
 
 ## WM4022
 
@@ -645,6 +669,18 @@ What to do: Download the file again from where the publisher put it, and check t
 **Not a file of the data folder.** verifyNative takes the path of a file inside the module's data folder, with forward slashes. This one is empty, absolute, leaves the folder (..), is a link, or isn't a file that exists.
 
 What to do: Download into the data folder (WITTY_DATA), and pass the path from there.
+
+## WM4033
+
+**Too many tasks.** A module may have at most 16 tasks open (running) on the host's Tasks page at once (createTask). A call that would make a 17th is refused with 429 and changes nothing. A task that has ended with done or failed no longer counts.
+
+What to do: End a task with patchTask (state done or failed) first, or show one task for several things.
+
+## WM4060
+
+**A diagnose went quiet.** The host made a task for a diagnose (extends.diagnose), and the module said nothing of it with patchTask for 60 seconds, or didn't end it within 10 seconds of task.cancelled. The host failed the task, and a later patch of it is refused with 409.
+
+What to do: Report progress with patchTask (Cx::task_progress) at least every minute, and stop and patch {state: cancelled} within 10 seconds of task.cancelled. The witty runtime does the second by itself.
 
 ## WM5001
 
@@ -838,6 +874,12 @@ What to do: Sign with the module's own key. Give witty.json a summary and a repo
 
 What to do: Widen server in witty.json, or release a version of the module that runs on that server.
 
+## WM6030
+
+**Built for size, not speed.** The module's release profile sets opt-level "s" or "z", which makes a smaller program that runs slower. A small computer needs it fast more than small.
+
+What to do: Take opt-level out of [profile.release], or set it to 3. Keep lto = true and codegen-units = 1.
+
 ## WM7001
 
 **View reaches outside its package.** The view's page loads a script, style or frame from another address. Views run with a policy that blocks it, so that part would be missing.
@@ -858,6 +900,6 @@ What to do: Read what the test found. Each is described in the SDK's documentati
 
 ## WM8002
 
-**Over the low-end profile.** The module uses more than a small computer can spare, so it would slow down everything else on one.
+**Over the low-end profile.** With nothing to do, a process uses more than next to nothing (an error), or while it works the module uses more than a small computer can spare (a warning, never a failure: a feature that needs more keeps it).
 
-What to do: Start on demand, stream in place of reading whole files, bound caches, and use few threads.
+What to do: Idle: stop timers and threads that run for nothing, and start on demand. Busy: stream in place of reading whole files, bound caches and use few threads, or declare what the feature needs.

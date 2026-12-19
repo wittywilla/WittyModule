@@ -124,6 +124,14 @@ Run one of the module's declared checks.
 
 Answers 200: `CheckResult`.
 
+## diagnose
+
+`POST /v1/diagnose`
+
+Start diagnosing a folder or file an administrator picked, as one of the kinds the manifest's extends.diagnose lists.
+
+Takes `DiagnoseRequest`. Answers 202: nothing.
+
 ## scanIdentify
 
 `POST /v1/scan/identify`
@@ -131,6 +139,14 @@ Answers 200: `CheckResult`.
 Say whether a file belongs to the module, and what it is.
 
 Takes `Identify`. Answers 200: `Identified`.
+
+## scanIdentifyBatch
+
+`POST /v1/scan/identify-batch`
+
+Say whether each file of a folder belongs to the module, and what it is, all at once.
+
+Takes `IdentifyBatch`. Answers 200: `IdentifiedBatch`.
 
 ## scanDescribe
 

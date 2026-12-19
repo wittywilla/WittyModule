@@ -115,6 +115,9 @@ pub struct Identify {
     /// modified
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<Timestamp>,
+    /// hashes
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hashes: Option<Hashes>,
 }
 
 /// Identified
@@ -134,6 +137,9 @@ pub struct Identified {
     /// Files that belong to this one, as a cue sheet belongs to its BIN or WAV, or a picture to its clip: paths relative to the library's folder, in the same folder as the file, at most 64. The host makes them one item whose files list this file and then these in order, and doesn't scan them as items of their own. A name is matched as readScanFile matches a sibling: the exact name first, then the one file in that folder whose name differs only in ASCII case, so a module passes the name as its sheet spells it; the item lists the file's real name. A name that matches no file, or two, is left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// artwork
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<Artwork>,
 }
 
 /// Describe
@@ -275,6 +281,71 @@ pub struct Person {
     pub limited: bool,
 }
 
+/// Hashes of the whole file, in lower case hex: only the ones the manifest's extends.scan.hashes asks for, and only for a file sent to this module. The host caches them by the file's path, size and modified time, so a file that hasn't changed is read once for all scans.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hashes {
+    /// crc32
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crc32: Option<String>,
+    /// md5
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    /// sha1
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+}
+
+/// Pictures that sit beside the file, each the name of a sibling file in the same folder (a name only, no folder), found as readScanFile finds a sibling: the exact name first, then the one file in that folder whose name differs only in ASCII case. The host imports each as the item's picture of that kind when it makes the item. A picture an administrator set by hand wins, and a name that matches no file, or two, or a file that can't be read or isn't a picture the host takes (PNG, JPEG or WebP, at most 2 MB), is skipped without an error.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Artwork {
+    /// poster
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
+    /// backdrop
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<String>,
+    /// logo
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    /// thumbnail
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+}
+
+/// The files of one folder, sent once for each folder, in place of one scanIdentify call for each file, when the manifest says extends.scan.batch.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IdentifyBatch {
+    /// library
+    pub library: String,
+    /// kind
+    pub kind: String,
+    /// The folder the files are in, relative to the library's folder; empty for the library's own folder.
+    pub folder: String,
+    /// files
+    pub files: Vec<Identify>,
+}
+
+/// IdentifiedBatch
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IdentifiedBatch {
+    /// One answer for each file, in the order the files were sent, as many as there were. Any other count is a WM3002 from the host, and the host takes in none of the folder's files.
+    pub results: Vec<Identified>,
+}
+
+/// A diagnose to start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiagnoseRequest {
+    /// The id of the task the host made for it, to patch with patchTask.
+    pub task: String,
+    /// The name of one of extends.diagnose.kinds.
+    pub kind: String,
+    /// The absolute path of the folder or file the administrator picked, which the module may read for this task only.
+    pub path: String,
+    /// What the administrator chose, as extends.diagnose.options describes it. Empty when it has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, Value>,
+}
+
 /// One of these.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -372,7 +443,9 @@ pub const OPERATIONS: &[&Operation] = &[
     &LIFECYCLE_EXPORT,
     &RUN_JOB,
     &RUN_CHECK,
+    &DIAGNOSE,
     &SCAN_IDENTIFY,
+    &SCAN_IDENTIFY_BATCH,
     &SCAN_DESCRIBE,
     &UI_SOURCE,
     &UI_COMMAND,
@@ -520,11 +593,31 @@ pub const RUN_CHECK: Operation = Operation {
     status: 200,
 };
 
+/// POST /v1/diagnose
+pub const DIAGNOSE: Operation = Operation {
+    id: "diagnose",
+    method: "POST",
+    path: "/v1/diagnose",
+    capability: "",
+    since: "7.0",
+    status: 202,
+};
+
 /// POST /v1/scan/identify
 pub const SCAN_IDENTIFY: Operation = Operation {
     id: "scanIdentify",
     method: "POST",
     path: "/v1/scan/identify",
+    capability: "",
+    since: "7.0",
+    status: 200,
+};
+
+/// POST /v1/scan/identify-batch
+pub const SCAN_IDENTIFY_BATCH: Operation = Operation {
+    id: "scanIdentifyBatch",
+    method: "POST",
+    path: "/v1/scan/identify-batch",
     capability: "",
     since: "7.0",
     status: 200,
@@ -669,9 +762,21 @@ impl ModuleClient {
         rt_call.json(None::<&()>).await
     }
 
+    /// Start diagnosing a folder or file an administrator picked, as one of the kinds the manifest's extends.diagnose lists.
+    pub async fn diagnose(&self, body: &DiagnoseRequest) -> Result<(), Problem> {
+        let rt_call = self.0.call(&DIAGNOSE, &[]);
+        rt_call.empty(Some(body)).await
+    }
+
     /// Say whether a file belongs to the module, and what it is.
     pub async fn scan_identify(&self, body: &Identify) -> Result<Identified, Problem> {
         let rt_call = self.0.call(&SCAN_IDENTIFY, &[]);
+        rt_call.json(Some(body)).await
+    }
+
+    /// Say whether each file of a folder belongs to the module, and what it is, all at once.
+    pub async fn scan_identify_batch(&self, body: &IdentifyBatch) -> Result<IdentifiedBatch, Problem> {
+        let rt_call = self.0.call(&SCAN_IDENTIFY_BATCH, &[]);
         rt_call.json(Some(body)).await
     }
 
@@ -796,10 +901,22 @@ pub trait ModuleApi: Send + Sync + 'static {
         async { Err(Problem::not_answered("runCheck")) }
     }
 
+    /// Start diagnosing a folder or file an administrator picked, as one of the kinds the manifest's extends.diagnose lists.
+    fn diagnose(&self, ctx: Self::Ctx, body: DiagnoseRequest) -> impl Future<Output = Result<(), Problem>> + Send {
+        let _ = (ctx, body,);
+        async { Err(Problem::not_answered("diagnose")) }
+    }
+
     /// Say whether a file belongs to the module, and what it is.
     fn scan_identify(&self, ctx: Self::Ctx, body: Identify) -> impl Future<Output = Result<Identified, Problem>> + Send {
         let _ = (ctx, body,);
         async { Err(Problem::not_answered("scanIdentify")) }
+    }
+
+    /// Say whether each file of a folder belongs to the module, and what it is, all at once.
+    fn scan_identify_batch(&self, ctx: Self::Ctx, body: IdentifyBatch) -> impl Future<Output = Result<IdentifiedBatch, Problem>> + Send {
+        let _ = (ctx, body,);
+        async { Err(Problem::not_answered("scanIdentifyBatch")) }
     }
 
     /// Describe an item the module claimed.
@@ -934,11 +1051,26 @@ where
                 rt::json(&RUN_CHECK, &api.run_check(ctx, check).await?)
             }))
         }),
+        rt::on(&DIAGNOSE, &api, &guard, |api, ctx, rt_call: Call| {
+            let rt_body = rt_call.bytes();
+            Ok(Box::pin(async move {
+                let body = rt::decode(&rt_body.await?)?;
+                api.diagnose(ctx, body).await?;
+                rt::empty(&DIAGNOSE)
+            }))
+        }),
         rt::on(&SCAN_IDENTIFY, &api, &guard, |api, ctx, rt_call: Call| {
             let rt_body = rt_call.bytes();
             Ok(Box::pin(async move {
                 let body = rt::decode(&rt_body.await?)?;
                 rt::json(&SCAN_IDENTIFY, &api.scan_identify(ctx, body).await?)
+            }))
+        }),
+        rt::on(&SCAN_IDENTIFY_BATCH, &api, &guard, |api, ctx, rt_call: Call| {
+            let rt_body = rt_call.bytes();
+            Ok(Box::pin(async move {
+                let body = rt::decode(&rt_body.await?)?;
+                rt::json(&SCAN_IDENTIFY_BATCH, &api.scan_identify_batch(ctx, body).await?)
             }))
         }),
         rt::on(&SCAN_DESCRIBE, &api, &guard, |api, ctx, rt_call: Call| {
