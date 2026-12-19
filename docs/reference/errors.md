@@ -382,6 +382,18 @@ What to do: Name an optional permission of the module, list it in the process's 
 
 What to do: Give the route another path.
 
+## WM1043
+
+**files.writeBeside and beside go together.** The capability files.writeBeside lets a module write files beside an item, and only under the names its beside list gives, so a permission for it has to list at least one, and beside is for no other capability. Without a list nothing could be written, and a list on another permission would show people names that mean nothing.
+
+What to do: List the names in the files.writeBeside permission's beside, or take the capability out. Take beside off any other permission.
+
+## WM1044
+
+**A beside pattern that isn't one.** An entry of beside is an exact file name with no separator (cover.jpg), or *. and 1 to 16 letters or digits (*.nfo), and the list has at most 16 entries with none twice, without regard to ASCII case. Anything else, such as *, *.*, a path, .., or a pattern that is wider than a file name, is refused, because a module could then write over what isn't its own.
+
+What to do: Write each entry as *.ext or as one plain file name, and list a name once.
+
 ## WM2001
 
 **Not signed in to the host.** A call came without a token this host made, or with one that has run out or was taken back. Nothing is answered without one.
@@ -435,6 +447,12 @@ What to do: Put the ports on a network.listen.lan permission, or ask for network
 **This address doesn't open that socket.** A view connected to a socket with an address that has run out (it works for a minute), was changed, was made for another route, module or person, or isn't one the host made.
 
 What to do: Ask the bridge for a new address with socket(), and connect at once.
+
+## WM2010
+
+**Not a name the module may write.** writeBeside and deleteBeside take a file name that matches one of the patterns in the beside list of the module's files.writeBeside permission: an exact name, or *. and an extension, matched without regard to ASCII case. This name matches none, so the module may not write it or delete it.
+
+What to do: Write a name the list allows, or list the name in the permission's beside in witty.json (the administrator sees the list at install).
 
 ## WM3000
 
@@ -645,6 +663,18 @@ What to do: Download the file again from where the publisher put it, and check t
 **Not a file of the data folder.** verifyNative takes the path of a file inside the module's data folder, with forward slashes. This one is empty, absolute, leaves the folder (..), is a link, or isn't a file that exists.
 
 What to do: Download into the data folder (WITTY_DATA), and pass the path from there.
+
+## WM4034
+
+**Not a plain file name.** A file beside an item is named by a plain file name: not empty, not . or .., at most 255 bytes, with no /, \ or : and no control character. The name in the request is another thing, such as a path.
+
+What to do: Give the file's name alone. A module writes beside an item, never in another folder.
+
+## WM4035
+
+**Not a file the module wrote.** A module may overwrite or delete only a file it wrote itself with writeBeside, which the host records. A file of that name is already there and the module didn't write it (a person's own file, or one another program made), or is no longer a plain file, so it stays as it is.
+
+What to do: Pick another name, or let the person move their file away.
 
 ## WM5001
 
