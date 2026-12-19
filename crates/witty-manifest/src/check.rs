@@ -49,7 +49,9 @@ codes! {
     WM1026 "A feature event the module doesn't use" "A subscription to <feature>.<type>, such as tv.tuner.channels-changed, is an event of a shared feature: its provider emits the type its contract lists, and the host delivers it to the modules that use the feature. The module neither lists the feature in uses nor provides it, so the host would never send it." "Add the feature to uses (and the permission features.use), or take the subscription out. A module that provides the feature may subscribe to its own events."
     WM1030 "A folder setting that isn't one" "A settings property with format folder is a folder an administrator picks for the module, which it reads or writes. It must be a string the server sets, with x-witty-access read or write." "Make it {\"type\": \"string\", \"format\": \"folder\", \"x-witty-access\": \"read\" or \"write\"}, without x-witty-scope person, and ask for files.read or files.write."
     WM1031 "A process that waits for a permission it can't wait for" "A process says optIn, the optional permission an administrator has to grant for it to run, and the host never starts it otherwise. The name has to be a permission of the module that says optional, the process has to list it in its own permissions, and it can't run always." "Name an optional permission of the module, list it in the process's permissions, and take run: always off."
-    WM1032 "A route where the server's own pages are" "Under /api/v2/modules/<id>/ the server itself answers files/ (the files witty.json declares) and settings/ (the module's settings pages), so a route of the module can't start with either." "Give the route another path."
+    WM1032 "A route where the server's own pages are" "Under /api/v2/modules/<id>/ the server itself answers files/ (the files witty.json declares), settings/ (the module's settings pages), views/ (the module's views) and storage/ (what its views keep), so a route of the module can't start with any of them." "Give the route another path."
+    WM1034 "Batches that nothing sends" "The scan hook says batch, so the host would send each folder's files to scanIdentifyBatch, but it doesn't set identify, so no file is ever sent to the module." "Set identify to true, or take batch out. A module that says batch answers scanIdentifyBatch (Module::scan_identify_batch) and needs no scanIdentify."
+    WM1035 "Hashes that nothing receives" "The scan hook lists hashes to send in Identify.hashes, but it doesn't set identify, so no file is ever sent to the module and nothing would be hashed." "Set identify to true, or take hashes out. A hash is one of crc32, md5 and sha1, each at most once."
     WM2002 "Capability not asked for" "The manifest uses something that needs a capability the module doesn't ask for. The host would refuse it." "Add the capability to permissions, with the reason an administrator will read."
     WM2004 "Process asks for more than the module" "A process lists a capability that isn't in the module's permissions, so no administrator was asked for it." "Add it to the module's permissions, or take it off the process."
     WM2005 "Capability asked for twice" "The same capability is in permissions more than once, so it isn't clear which reason and limits count." "Keep one entry for each capability."
@@ -125,8 +127,31 @@ pub fn parse(text: &str) -> Result<Manifest, Vec<Diagnostic>> {
     if wrong.is_empty() { serde_json::from_value(doc).map_err(bad) } else { Err(wrong) }
 }
 
-/// Reads and checks the module in a folder.
+/// What [`check_with`] checks besides the manifest itself.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckOptions {
+    /// The views' built files: that each view's folder and page are there, and that the page loads
+    /// nothing from another address (WM7001). Off for a module whose views aren't built yet, such as
+    /// one an app embeds before its views are.
+    pub views: bool,
+    /// Checks each SDUI document; without one, each is only read as JSON.
+    pub ui: Option<UiCheck>,
+}
+
+impl Default for CheckOptions {
+    fn default() -> Self {
+        Self { views: true, ui: None }
+    }
+}
+
+/// Reads and checks the module in a folder: everything, as [`check_with`] does with the views on.
 pub fn check(dir: &Path, ui: Option<UiCheck>) -> Checked {
+    check_with(dir, CheckOptions { views: true, ui })
+}
+
+/// Reads and checks the module in a folder, with what `o` says.
+pub fn check_with(dir: &Path, o: CheckOptions) -> Checked {
+    let ui = o.ui;
     let none = |found| Checked { manifest: None, routes: None, found };
     let text = match std::fs::read_to_string(dir.join(FILE)) {
         Ok(t) => t,
@@ -145,7 +170,7 @@ pub fn check(dir: &Path, ui: Option<UiCheck>) -> Checked {
     c.native();
     let routes = c.routes();
     let ops = routes.iter().flat_map(|d| &d.ops).map(|o| o.id.clone()).collect();
-    c.views();
+    c.views(o.views);
     let gets = routes
         .iter()
         .flat_map(|d| &d.ops)
@@ -393,7 +418,7 @@ impl Checker<'_> {
         self.process("", "/routes");
         for op in &d.ops {
             let first = op.path.trim_start_matches('/').split('/').next().unwrap_or_default();
-            if ["files", "settings"].contains(&first) {
+            if ["files", "settings", "views", "storage"].contains(&first) {
                 let at = pointer!["paths", op.path];
                 self.bad_in(&WM1032, file, &at, format!("{}: the server answers {first}/ itself", op.id));
             }
@@ -437,7 +462,7 @@ impl Checker<'_> {
         Some(d)
     }
 
-    fn views(&mut self) {
+    fn views(&mut self, built: bool) {
         static OUTSIDE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"(?i)<(?:script|link|iframe|img|video|audio|source)\b[^>]*?\b(?:src|href)\s*=\s*["']?((?:https?:)?//[^"'\s>]+)"#)
                 .expect("it is one")
@@ -462,6 +487,9 @@ impl Checker<'_> {
                 if let Err(why) = https_origin(h) {
                     self.bad(&WM1015, &pointer!["views", name, "images", i], format!("{h:?} {why}"));
                 }
+            }
+            if !built {
+                continue;
             }
             let at = pointer!["views", name, "root"];
             let page = format!("{}/index.html", v.root.trim_end_matches('/'));
@@ -521,6 +549,12 @@ impl Checker<'_> {
             self.process(&s.process, "/extends/scan/process");
             if !s.extensions.is_empty() && !s.identify {
                 self.bad(&WM1011, "/extends/scan/extensions", "nothing is sent to scanIdentify without identify");
+            }
+            if s.batch && !s.identify {
+                self.bad(&WM1034, "/extends/scan/batch", "nothing is sent to scanIdentifyBatch without identify");
+            }
+            if !s.hashes.is_empty() && !s.identify {
+                self.bad(&WM1035, "/extends/scan/hashes", "nothing is sent to be hashed without identify");
             }
             if !s.facets.is_empty() && !s.describe {
                 self.bad(&WM1012, "/extends/scan/facets", "nothing fills the facets without describe");
@@ -606,8 +640,10 @@ impl Checker<'_> {
     }
 
     fn events(&mut self) {
-        static HOST: LazyLock<HashSet<String>> =
-            LazyLock::new(|| Doc::load(witty_schemas::HOST_API).expect("the SDK's own").events.into_iter().map(|e| e.name).collect());
+        // Each event the host sends, with the capability a module needs to subscribe to it, or an empty string.
+        static HOST: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+            Doc::load(witty_schemas::HOST_API).expect("the SDK's own").events.into_iter().map(|e| (e.name, e.capability)).collect()
+        });
         const DELETED: &str = "user.deleted";
         for (i, s) in self.m.events.subscribe.iter().enumerate() {
             let at = pointer!["events", "subscribe", i];
@@ -619,9 +655,11 @@ impl Checker<'_> {
             if feature.is_some_and(known) {
                 continue;
             }
-            if HOST.iter().any(|h| h.split('.').next() == Some(first)) {
-                if !HOST.contains(&s.r#type) {
-                    self.bad(&WM3012, &at, format!("the host doesn't send {}", s.r#type));
+            if HOST.keys().any(|h| h.split('.').next() == Some(first)) {
+                match HOST.get(&s.r#type) {
+                    None => self.bad(&WM3012, &at, format!("the host doesn't send {}", s.r#type)),
+                    Some(c) if !c.is_empty() => self.needs(c, &at, &format!("hearing {}", s.r#type)),
+                    Some(_) => {}
                 }
             } else if let Some(f) = feature {
                 self.bad(&WM1026, &at, format!("{f} is neither in uses nor in provides, so {} would never come", s.r#type));
@@ -885,6 +923,38 @@ mod tests {
                 json!({"permissions":[{"capability":"notify","why":why},{"capability":"notify","why":why}]}),
                 vec!["WM2005 /permissions/1/capability"],
             ),
+            (json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","batch":true}}}), vec!["WM1034 /extends/scan/batch"]),
+            (json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","identify":true,"batch":true}}}), vec![]),
+            (
+                json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","hashes":["crc32"]}}}),
+                vec!["WM1035 /extends/scan/hashes"],
+            ),
+            (
+                json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","identify":true,"hashes":["crc32","md5","sha1"]}}}),
+                vec![],
+            ),
+            (
+                json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","identify":true,"hashes":["crc32","crc32"]}}}),
+                vec!["WM1003 /extends/scan/hashes"],
+            ),
+            (
+                json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","identify":true,"hashes":["sha256"]}}}),
+                vec!["WM1003 /extends/scan/hashes/0"],
+            ),
+            (
+                json!({"extends":{"scan":{"libraryKinds":["games"],"process":"main","identify":true,"hashes":[]}}}),
+                vec!["WM1003 /extends/scan/hashes"],
+            ),
+            (json!({"events":{"subscribe":["library.scan.started"]}}), vec!["WM2002 /events/subscribe/0"]),
+            (json!({"events":{"subscribe":["library.scan.progress"]}}), vec!["WM2002 /events/subscribe/0"]),
+            (json!({"events":{"subscribe":["library.scan.finished"]}}), vec![]),
+            (
+                json!({"events":{"subscribe":["library.scan.started","library.scan.progress"]},
+                    "permissions":[{"capability":"scans.read","why":why}]}),
+                vec![],
+            ),
+            (json!({"events":{"subscribe":["task.cancelled"]}}), vec!["WM2002 /events/subscribe/0"]),
+            (json!({"events":{"subscribe":["task.cancelled"]},"permissions":[{"capability":"tasks","why":why}]}), vec![]),
             (json!({"events":{"subscribe":["library.exploded"]}}), vec!["WM3012 /events/subscribe/0"]),
             (json!({"events":{"subscribe":["othermodule.done"]}}), vec![]),
             (json!({"events":{"subscribe":["othermodule.done-now"]}}), vec![]),
@@ -1100,6 +1170,8 @@ mod tests {
             ("/files", vec!["WM1032 /paths/~1files"]),
             ("/files/logo", vec!["WM1032 /paths/~1files~1logo"]),
             ("/settings/main", vec!["WM1032 /paths/~1settings~1main"]),
+            ("/views/home", vec!["WM1032 /paths/~1views~1home"]),
+            ("/storage", vec!["WM1032 /paths/~1storage"]),
             ("/filesystem", vec![]),
             ("/my/files", vec![]),
         ] {
@@ -1365,6 +1437,19 @@ mod tests {
         }
         let d = module(provides.clone());
         assert_eq!(codes(d.path()), ["WM1004 /provides/0/contract"], "a contract that isn't there");
+    }
+
+    #[test]
+    fn a_check_without_the_views_needs_no_built_view() {
+        // A view whose folder isn't built yet, and one whose page loads from another address.
+        let d = module(json!({"views":{"a":{"root":"web","fallback":"home"},"b":{"root":"later","fallback":"home"},"c":{"root":"web"}}}));
+        std::fs::write(d.path().join("web/index.html"), "<script src='https://cdn.example.com/x.js'></script>").unwrap();
+        let all = |o: CheckOptions| check_with(d.path(), o).found.into_iter().map(|d| d.code).collect::<Vec<_>>();
+        let everything = all(CheckOptions::default());
+        assert!(everything.contains(&"WM1004".to_owned()) && everything.contains(&"WM7001".to_owned()), "{everything:?}");
+        assert_eq!(check(d.path(), None).found.len(), everything.len(), "check is check_with everything on");
+        // Off, the built files aren't looked for, and what the manifest says of its views still is.
+        assert_eq!(all(CheckOptions { views: false, ui: None }), ["WM7002"]);
     }
 
     #[test]
